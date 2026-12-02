@@ -84,6 +84,28 @@ class MergeTest(unittest.TestCase):
 
 
 class ArgsTest(unittest.TestCase):
+    def test_portablemc_command_uses_account_and_options(self):
+        with tempfile.TemporaryDirectory() as d:
+            layout = Layout(Path(d))
+            context = launch.pmc.Context(layout.mc_dir, layout.mc_game)
+            installer = mock.Mock()
+            def environment(watcher):
+                session = installer.auth_session
+                env = launch.pmc.Environment(context, "Main")
+                env.jvm_args = ["java", "-Dnative=${natives_directory}"]
+                env.game_args = ["--username", "${auth_player_name}", "--accessToken", "${auth_access_token}"]
+                env.args_replacements = {"auth_player_name": session.username,
+                                         "auth_access_token": session.access_token}
+                return env
+            installer._resolve_env.side_effect = environment
+            prep = launch.Prepared("1.5.2", installer, None)
+            account = auth.Account("msa", "Steve", "abc", access_token="secret")
+            cmd = launch.command(layout, prep, account, launch.Options(memory_mb=1024))
+            self.assertIn("-Xmx1024M", cmd)
+            self.assertIn("Steve", cmd)
+            self.assertIn("secret", cmd)
+            self.assertNotIn("secret", " ".join(launch.mask_command(cmd, account)))
+
     def test_substitute_and_rules(self):
         items = ["--username", "${auth_player_name}",
                  {"rules": [{"action": "allow", "features": {"has_custom_resolution": True}}],

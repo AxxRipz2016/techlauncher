@@ -7,6 +7,10 @@ import os
 import re
 import subprocess
 import sys
+import threading
+
+from portablemc import standard as pmc
+from portablemc.auth import AuthSession
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -36,11 +40,8 @@ class Options:
 @dataclass
 class Prepared:
     version_id: str
-    merged: dict
-    plan: install.Plan
-    natives_dir: Path
-    virtual_assets: Optional[Path]
-    java: Path
+    installer: object
+    environment: object
 
 
 def _features(opts: Options) -> Dict[str, bool]:
@@ -56,31 +57,36 @@ def _features(opts: Options) -> Dict[str, bool]:
 
 def prepare(layout: Layout, version: str, opts: Options, progress: StageProgress = None,
             log: Callable[[str], None] = print) -> Prepared:
-    """Скачать всё нужное для версии. Повторный вызов проверяет файлы и докачивает недостающие."""
-    man = versions.manifest(layout)
-    version_id = versions.resolve(man, version)
-    log(f"Minecraft {version_id}: проверка файлов...")
-    chain = versions.hierarchy(layout, version_id, man)
-    merged = versions.merge(chain)
-
-    def stage(name: str) -> net.Progress:
-        if progress is None:
-            return None
-        return lambda b, tb, f, tf: progress(name, b, tb, f, tf)
-
+    context = pmc.Context(main_dir=layout.mc_dir, work_dir=layout.mc_game)
+    installer = pmc.Version(version or "release", context=context)
+    installer.fixes[pmc.Version.FIX_LEGACY_PROXY] = False
+    installer.demo = opts.demo
+    installer.resolution = opts.resolution
     if opts.java_path:
-        java_path = Path(opts.java_path)
-        if not java_path.is_file():
-            raise LauncherError(f"нет файла Java: {java_path}")
-    else:
-        java_path = java.ensure(layout, java.component_for(merged), stage("Java"), log)
-
-    plan = install.plan_files(layout, merged, _features(opts))
-    count = net.download_many(plan.downloads, stage("Файлы игры"))
-    if count:
-        log(f"Скачано файлов: {count}")
-    natives_dir, virtual = install.finalize(layout, version_id, plan)
-    return Prepared(version_id, merged, plan, natives_dir, virtual, java_path)
+        installer.jvm_path = Path(opts.java_path)
+        if not installer.jvm_path.is_file():
+            raise LauncherError(f"Java not found: {opts.java_path}")
+    if opts.server:
+        host, sep, port = opts.server.partition(":")
+        try:
+            installer.set_quick_play_multiplayer(host, int(port) if sep else 25565)
+        except ValueError:
+            raise LauncherError("Invalid server port") from None
+    log(f"PortableMC: Minecraft {version}...")
+    class ProgressWatcher(pmc.Watcher):
+        def handle(self, event):
+            if not progress:
+                return
+            if isinstance(event, pmc.DownloadStartEvent):
+                self.total = event.entries_count
+                progress("PortableMC", 0, 0, 0, self.total)
+            elif isinstance(event, pmc.DownloadProgressEvent):
+                progress("PortableMC", 0, 0, event.count, getattr(self, "total", 0))
+    try:
+        environment = installer.install(watcher=ProgressWatcher())
+    except Exception as e:
+        raise LauncherError(f"PortableMC: {e}") from e
+    return Prepared(installer.version, installer, environment)
 
 
 def _expand(items: list, features: Dict[str, bool]) -> List[str]:
@@ -101,74 +107,59 @@ def _substitute(args: List[str], values: Dict[str, str]) -> List[str]:
     return [_PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), a) for a in args]
 
 
+class _Session(AuthSession):
+    def __init__(self, account):
+        super().__init__()
+        self.username, self.uuid = account.username, account.uuid
+        self.access_token = account.access_token
+        self.user_type = account.user_type
+        self.xuid = account.xuid or "0"
+
+    def get_xuid(self):
+        return self.xuid
+
+
+def _environment(prep: Prepared, account: Account, opts: Options):
+    prep.installer.auth_session = _Session(account)
+    env = prep.installer._resolve_env(pmc.Watcher())
+    env.jvm_args[1:1] = [f"-Xmx{opts.memory_mb}M", f"-Xms{min(opts.memory_mb, 512)}M"] + opts.extra_jvm
+    return env
+
+
 def command(layout: Layout, prep: Prepared, account: Account, opts: Options) -> List[str]:
-    merged = prep.merged
-    features = _features(opts)
-
-    server_host, server_port = None, "25565"
-    if opts.server:
-        server_host, _, port = opts.server.partition(":")
-        server_port = port or "25565"
-        quick_play = "is_quick_play_multiplayer" in json.dumps(merged["arguments"]["game"])
-        features["is_quick_play_multiplayer"] = quick_play
-
-    if merged["modern_arguments"]:
-        jvm_args = _expand(merged["arguments"]["jvm"], features)
-        game_args = _expand(merged["arguments"]["game"], features)
-    else:
-        jvm_args = list(LEGACY_JVM_ARGS)
-        game_args = (merged.get("minecraftArguments") or "").split()
-        if opts.resolution:
-            game_args += ["--width", "${resolution_width}", "--height", "${resolution_height}"]
-    if opts.server and not features["is_quick_play_multiplayer"]:
-        game_args += ["--server", server_host, "--port", server_port]
-
-    layout.mc_game.mkdir(parents=True, exist_ok=True)
-    width, height = opts.resolution or (854, 480)
-    values = {
-        "auth_player_name": account.username,
-        "auth_uuid": account.uuid,
-        "auth_access_token": account.access_token,
-        "auth_session": f"token:{account.access_token}:{account.uuid}",
-        "auth_xuid": account.xuid or "0",
-        "clientid": "",
-        "user_type": account.user_type,
-        "user_properties": "{}",
-        "version_name": prep.version_id,
-        "version_type": merged.get("type", "release"),
-        "game_directory": str(layout.mc_game),
-        "assets_root": str(layout.mc_assets),
-        "game_assets": str(prep.virtual_assets or layout.mc_assets),
-        "assets_index_name": prep.plan.asset_index_id or "legacy",
-        "natives_directory": str(prep.natives_dir),
-        "library_directory": str(layout.mc_libraries),
-        "classpath": os.pathsep.join(str(p) for p in prep.plan.classpath),
-        "classpath_separator": os.pathsep,
-        "launcher_name": "techlauncher",
-        "launcher_version": __version__,
-        "resolution_width": str(width),
-        "resolution_height": str(height),
-        "quickPlayMultiplayer": f"{server_host}:{server_port}" if server_host else "",
-        "quickPlayPath": "",
-    }
-
-    cmd = [str(prep.java), f"-Xmx{opts.memory_mb}M", f"-Xms{min(opts.memory_mb, 512)}M"]
-    cmd += _substitute(jvm_args, values)
-    if prep.plan.log_argument and prep.plan.log_file:
-        cmd.append(prep.plan.log_argument.replace("${path}", str(prep.plan.log_file)))
-    cmd += opts.extra_jvm
-    cmd.append(merged["mainClass"])
-    cmd += _substitute(game_args, values)
-    return cmd
+    env = _environment(prep, account, opts)
+    replacements = dict(env.args_replacements, natives_directory="<PortableMC-natives>")
+    return (list(pmc.replace_list_vars(env.jvm_args, replacements)) + [env.main_class]
+            + list(pmc.replace_list_vars(env.game_args, replacements)))
 
 
 def start(layout: Layout, prep: Prepared, account: Account, opts: Options,
           popen_kwargs: Optional[dict] = None) -> subprocess.Popen:
-    cmd = command(layout, prep, account, opts)
-    try:
-        return subprocess.Popen(cmd, cwd=str(layout.mc_game), **(popen_kwargs or {}))
-    except OSError as e:
-        raise LauncherError(f"не удалось запустить Java: {e}") from None
+    env = _environment(prep, account, opts)
+    layout.mc_game.mkdir(parents=True, exist_ok=True)
+    ready = threading.Event()
+    result = {}
+
+    class LauncherRunner(pmc.StandardRunner):
+        def process_create(self, args, work_dir):
+            process = subprocess.Popen(args, cwd=str(work_dir), **(popen_kwargs or {}))
+            result["process"] = process
+            ready.set()
+            return process
+
+    def run():
+        try:
+            LauncherRunner().run(env)
+        except Exception as e:
+            result["error"] = e
+        finally:
+            ready.set()
+
+    threading.Thread(target=run, daemon=True, name="PortableMC runner").start()
+    ready.wait()
+    if "error" in result:
+        raise LauncherError(f"PortableMC launch: {result['error']}")
+    return result["process"]
 
 
 class LogFormatter:

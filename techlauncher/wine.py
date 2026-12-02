@@ -230,6 +230,9 @@ def install(layout: Layout, tag: str | None = None, file: Path | None = None,
         return installed
 
     if rel is not None:
+        if not rel.sha256 or not re.fullmatch(r"[0-9a-fA-F]{64}", rel.sha256):
+            raise LauncherError("GitHub не предоставил SHA-256 сборки Wine; загрузка отменена. "
+                                "Можно установить проверенный архив вручную: wine install --file АРХИВ")
         log(f"Wine {rel.tag}: {rel.asset_name} ({rel.size // 2**20} МБ)")
         net.download_many([net.Download(rel.url, tarball, rel.size, sha256=rel.sha256)], progress)
 
@@ -343,6 +346,8 @@ def prepare_prefix(w: Wine, env: Dict[str, str], prefix: Path, vram: int = 0,
     """Подготовить префикс перед запуском игры (быстро, если всё уже сделано)."""
     state = prefix_state(prefix)
     version = w.version()
+    if state.get("software_gl"):
+        env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
     fresh = not (prefix / "system.reg").is_file()
     if fresh or state.get("wine") != version:
         if fresh:
@@ -353,11 +358,22 @@ def prepare_prefix(w: Wine, env: Dict[str, str], prefix: Path, vram: int = 0,
             log("Wine: проверяю папку настроек...")
         prefix.mkdir(parents=True, exist_ok=True)
         code, output = w.run(["wineboot", "-u"], env, timeout=600)
+        if (code != 0 or not (prefix / "system.reg").is_file()) and "failed to create dri2 screen" in output.lower() and not env.get("LIBGL_ALWAYS_SOFTWARE"):
+            log("Wine: ошибка EGL; повторяю подготовку с программной графикой...")
+            software_env = dict(env, LIBGL_ALWAYS_SOFTWARE="1")
+            retry_code, retry_output = w.run(["wineboot", "-u"], software_env, timeout=600)
+            if retry_code == 0 and (prefix / "system.reg").is_file():
+                env.update(software_env)
+                code, output = retry_code, retry_output
+                state["software_gl"] = True
+            else:
+                output += "\nПовторная попытка с программной графикой:\n" + retry_output
         if code != 0 or not (prefix / "system.reg").is_file():
             raise LauncherError("Wine не смог подготовить папку настроек:\n"
-                                + output.strip()[-800:]
-                                + "\nПопробуйте сбросить её: techlauncher wine reset")
-        state = {"wine": version}
+                                + output.strip()[-1600:]
+                                + "\nПроверьте графический драйвер и совместимость Wine. "
+                                  "Если настройки Wine повреждены, их можно сбросить: techlauncher wine reset")
+        state["wine"] = version
 
     replaced = sandbox(prefix)
     if replaced:

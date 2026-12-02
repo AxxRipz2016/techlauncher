@@ -111,9 +111,9 @@ def run(layout: Layout) -> List[Check]:
     system = _distro() if linux else f"{platform.system()} {platform.release()}"
     checks.append(Check(OK, "Система", f"{system}, {machine}"))
 
-    py_ok = sys.version_info >= (3, 7)
+    py_ok = sys.version_info >= (3, 8)
     checks.append(Check(OK if py_ok else FAIL, "Python", platform.python_version(),
-                        "" if py_ok else "нужен Python 3.7 или новее"))
+                        "" if py_ok else "нужен Python 3.8 или новее"))
     try:
         import tkinter  # noqa: F401
         checks.append(Check(OK, "Окно лаунчера (tkinter)", "есть"))

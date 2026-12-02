@@ -72,6 +72,13 @@ def _extract_tar(archive: Path, dest: Path, trusted: bool = False) -> None:
     with tarfile.open(archive) as tf:
         for member in tf.getmembers():
             _safe_target(dest, member.name)
+            if not trusted and not (member.isfile() or member.isdir()):
+                raise LauncherError(f"небезопасный элемент tar-архива: {member.name}")
+            if trusted and (member.issym() or member.islnk()):
+                base = Path(member.name).parent if member.issym() else Path()
+                _safe_target(dest, str(base / member.linkname))
+            if trusted and not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                raise LauncherError(f"небезопасный элемент tar-архива: {member.name}")
         if hasattr(tarfile, "data_filter"):  # Python 3.12+ (и обновлённые 3.8–3.11)
             tf.extractall(dest, filter="tar" if trusted else "data")
         else:

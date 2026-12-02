@@ -283,7 +283,8 @@ def start(layout: Layout, inst: Instance, *, resolution: Tuple[int, int] | None 
     if not startup_video:
         settings.append(("options", "play startup video", "false"))
     settings += extra or []
-    apply_settings(inst, settings, warn=log)
+    if not dry:
+        apply_settings(inst, settings, warn=log)
 
     if wine.needs_wine():
         w = wine.resolve(layout, wine_path)

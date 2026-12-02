@@ -1,4 +1,4 @@
-import sys, zipfile, tempfile, unittest
+import io, sys, tarfile, zipfile, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -87,6 +87,25 @@ class WineManagedTest(unittest.TestCase):
             rel = wine.find_release()
         self.assertEqual((rel.tag, rel.sha256), ("10.8", "ab"))
 
+    def test_prefix_retries_egl_with_software_and_remembers_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            prefix = Path(d) / "prefix"
+            w = mock.Mock()
+            w.version.return_value = "wine-10"
+            def run(args, env, timeout):
+                if env.get("LIBGL_ALWAYS_SOFTWARE"):
+                    (prefix / "system.reg").write_text("")
+                    return 0, ""
+                return 1, "libEGL warning: egl: failed to create dri2 screen"
+            w.run.side_effect = run
+            env = {}
+            wine.prepare_prefix(w, env, prefix, log=lambda s: None)
+            self.assertEqual(env["LIBGL_ALWAYS_SOFTWARE"], "1")
+            self.assertTrue(wine.prefix_state(prefix)["software_gl"])
+            env = {}
+            wine.prepare_prefix(w, env, prefix, log=lambda s: None)
+            self.assertEqual(env["LIBGL_ALWAYS_SOFTWARE"], "1")
+
     @unittest.skipIf(sys.platform == "win32", "символические ссылки")
     def test_sandbox(self):
         with tempfile.TemporaryDirectory() as d:
@@ -103,6 +122,22 @@ class WineManagedTest(unittest.TestCase):
 
 
 class ArchiveTest(unittest.TestCase):
+    def test_tar_rejects_escape_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "bad.tar"
+            with tarfile.open(path, "w") as tf:
+                link = tarfile.TarInfo("link")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "../outside"
+                tf.addfile(link)
+                payload = tarfile.TarInfo("link/file")
+                payload.size = 1
+                tf.addfile(payload, io.BytesIO(b"x"))
+            for trusted in (False, True):
+                with self.assertRaises(LauncherError):
+                    archive.extract(path, root / "output", trusted=trusted)
+
     def test_flatten_and_zip_slip(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)

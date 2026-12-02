@@ -12,7 +12,7 @@
 Скачать саму запускалку:
     https://raw.githubusercontent.com/AxxRipz2016/techlauncher/main/start.py
 
-Только стандартная библиотека, Python 3.7+.
+Только стандартная библиотека, Python 3.8+.
 """
 
 import hashlib
@@ -98,13 +98,21 @@ def download(sha: str, app: Path) -> None:
         shutil.rmtree(old)
     if current.exists():
         current.rename(old)
-    new_dir.rename(current)
+    try:
+        new_dir.rename(current)
+    except OSError:
+        if old.exists() and not current.exists():
+            old.rename(current)
+        raise
     if old.exists():
         shutil.rmtree(old, ignore_errors=True)
 
 
 def update(app: Path) -> None:
     current = app / "current"
+    old = app / "old"
+    if not current.exists() and old.is_dir():
+        old.rename(current)
     have = (current / "COMMIT").read_text(encoding="utf-8").strip() \
         if (current / "COMMIT").is_file() else None
     try:
@@ -180,7 +188,10 @@ def ensure_portable_python(root: Path):
             for chunk in iter(lambda: resp.read(1024 * 1024), b""):
                 h.update(chunk)
                 out.write(chunk)
-        if expected and h.hexdigest() != expected:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+            tmp.unlink()
+            raise RuntimeError("GitHub не предоставил SHA-256 переносного Python")
+        if h.hexdigest() != expected.lower():
             tmp.unlink()
             raise RuntimeError("не совпала контрольная сумма SHA-256")
 
@@ -193,6 +204,13 @@ def ensure_portable_python(root: Path):
                 target = (staging / m.name).resolve()
                 if staging.resolve() not in target.parents:
                     raise RuntimeError(f"подозрительный путь в архиве: {m.name}")
+                if m.issym() or m.islnk():
+                    base = Path(m.name).parent if m.issym() else Path()
+                    link = (staging / base / m.linkname).resolve()
+                    if staging.resolve() != link and staging.resolve() not in link.parents:
+                        raise RuntimeError(f"опасная ссылка в архиве: {m.name}")
+                elif not (m.isfile() or m.isdir()):
+                    raise RuntimeError(f"опасный элемент в архиве: {m.name}")
             if hasattr(tarfile, "data_filter"):
                 tf.extractall(staging, filter="data")
             else:
@@ -217,8 +235,8 @@ def ensure_portable_python(root: Path):
 
 
 def main() -> int:
-    if sys.version_info < (3, 7):
-        print("Нужен Python 3.7 или новее")
+    if sys.version_info < (3, 8):
+        print("Нужен Python 3.8 или новее")
         return 1
     args = sys.argv[1:]
     no_update = "--no-update" in args or os.environ.get("TECHL_NO_UPDATE") == "1"
@@ -226,6 +244,8 @@ def main() -> int:
 
     root = main_dir()
     app = root / "app"
+    if not (app / "current").exists() and (app / "old").is_dir():
+        (app / "old").rename(app / "current")
     if not no_update:
         update(app)
     current = app / "current"
