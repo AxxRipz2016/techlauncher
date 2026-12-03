@@ -8,13 +8,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
 
-from . import LauncherError, net, scpcb, wine
+from . import LauncherError, __version__, net, scpcb, wine
 from .mc import java as mc_java
 from .mc import versions as mc_versions
 from .paths import Layout, remove_file
@@ -184,3 +185,58 @@ def run(layout: Layout) -> List[Check]:
     checks.append(Check(INFO if not scp else OK, "SCP:CB",
                         ", ".join(i.name for i in scp) if scp else "не установлена"))
     return checks
+
+
+def _graphics_info() -> List[str]:
+    if not sys.platform.startswith("linux"):
+        return ["Дополнительная проверка графики доступна на Linux."]
+    lines = []
+    for executable, args, needles in (
+        ("lspci", ["-nn"], ("vga", "3d controller", "display controller")),
+        ("glxinfo", ["-B"], ("opengl vendor", "opengl renderer", "opengl version", "direct rendering", "device:")),
+    ):
+        path = shutil.which(executable)
+        if not path:
+            lines.append(f"{executable}: не установлен")
+            continue
+        try:
+            result = subprocess.run([path] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    universal_newlines=True, errors="replace", timeout=8)
+            selected = [line.strip() for line in result.stdout.splitlines()
+                        if any(word in line.lower() for word in needles)]
+            lines.extend(selected or [f"{executable}: нет сведений (код {result.returncode})"])
+        except (OSError, subprocess.TimeoutExpired) as e:
+            lines.append(f"{executable}: не удалось выполнить ({type(e).__name__})")
+    return lines
+
+
+def _redact(text: str, layout: Layout) -> str:
+    """Убрать известные пути и токены перед сохранением отчёта."""
+    for path in (str(layout.main_dir), str(Path.home())):
+        if path and len(path) > 3:
+            text = re.sub(re.escape(path), "<папка>", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?i)(--accessToken\s+|bearer\s+|access_token[\s=:]+|refresh_token[\s=:]+|token:)[^\s,;\"']+",
+                  r"\1<скрыто>", text)
+    return text
+
+
+def report(layout: Layout, recent_scp: str = "") -> str:
+    """Собрать отчёт без содержимого файлов аккаунтов и сохранений."""
+    from datetime import datetime
+    lines = ["TechLauncher — диагностика", f"Дата: {datetime.now().astimezone().isoformat(timespec='seconds')}",
+             f"Версия лаунчера: {__version__}", "", "=== Проверка компьютера ==="]
+    for check in run(layout):
+        lines.append(f"[{check.status}] {check.title}: {check.detail}")
+        if check.advice:
+            lines.append(f"  Совет: {check.advice}")
+    lines.extend(["", "=== Графика ==="] + _graphics_info())
+    if sys.platform.startswith("linux"):
+        lines.extend([f"DISPLAY: {'есть' if os.environ.get('DISPLAY') else 'нет'}",
+                      f"WAYLAND_DISPLAY: {'есть' if os.environ.get('WAYLAND_DISPLAY') else 'нет'}",
+                      f"Тип сеанса: {os.environ.get('XDG_SESSION_TYPE', 'не указан')}"])
+        state = wine.prefix_state(layout.wine_prefix)
+        lines.append(f"Wine: программная графика: {'да' if state.get('software_gl') else 'нет'}")
+        lines.append(f"Wine: реестр создан: {'да' if (layout.wine_prefix / 'system.reg').is_file() else 'нет'}")
+    lines.extend(["", "=== Последний запуск SCP:CB в этом сеансе ===",
+                  recent_scp[-12000:] if recent_scp else "Данных нет. Сначала попробуйте запустить SCP:CB, затем повторите диагностику."])
+    return _redact("\n".join(lines) + "\n", layout)

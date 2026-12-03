@@ -40,6 +40,35 @@ BUILTIN_VERSIONS = {
     ],
 }
 
+# Проверенный архив разработчиков. Устанавливается отдельной копией игры.
+CATALOG_MODS = [{
+    "id": "ultimate-reborn-1.5-exp",
+    "name": "Ultimate Edition Reborn 1.5 EXP-1.4",
+    "url": "https://github.com/Jabka666/scpcb-ue-my/releases/download/v1.5_EXP-1.4/SCP.-.Containment.Breach.Ultimate.Edition.Reborn.v1.5.EXP-1.4.zip",
+    "size": 510054483,
+    "sha256": "ef8cee5e717d40f401aaf2275a0b272a199282b7875153e8f2f93f1adb77da00",
+    "exe": "SCP - Containment Breach Ultimate Edition Reborn v1.5 EXP-1.4.exe",
+    "source": "https://github.com/Jabka666/scpcb-ue-my/releases/tag/v1.5_EXP-1.4",
+}]
+
+
+def install_catalog_mod(layout, item, progress=None, log=print):
+    name = validate_name(item["id"])
+    if (layout.scp_instances / name).exists():
+        raise LauncherError(f"Копия '{name}' уже установлена")
+    path = layout.cache_dir / "scpcb" / (name + ".zip")
+    log(f"Скачивание {item['name']} (~{item['size'] // 2**20} МБ)...")
+    done = [0]
+    def report(n):
+        done[0] += n
+        if progress:
+            progress(min(done[0], item["size"]), item["size"], 0, 1)
+    net.download_file(net.Download(item["url"], path, item["size"], sha256=item["sha256"]),
+                      on_bytes=report)
+    inst = import_path(layout, path, name, exe=item["exe"], label=name, log=log)
+    remove_file(path)
+    return inst
+
 RESOLUTIONS = ["1024x768", "1280x720", "1280x1024", "1366x768", "1600x900", "1920x1080"]
 
 

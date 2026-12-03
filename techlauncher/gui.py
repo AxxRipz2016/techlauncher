@@ -13,12 +13,15 @@ import subprocess
 import sys
 import threading
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import LauncherError, __version__, doctor, scpcb, wine
+from . import LauncherError, __version__, backups, doctor, moddb, scpcb, wine
+from .catalog_ui import Cards
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
+from .mc import modrinth
 from .mc import versions as mc_versions
 from .paths import Layout, Settings
 
@@ -64,33 +67,56 @@ class App:
         self.queue: "queue.Queue" = queue.Queue()
         self.busy = False
         self.cancel_login = False
+        self.transfer_restored = False
+        self.scp_diagnostic = deque(maxlen=150)
+        self.scp_diagnostic_lock = threading.Lock()
+        self.diagnostic_report = ""
         self.manifest: Optional[dict] = None
 
         root.title(f"TechLauncher {__version__}")
-        root.geometry("760x560")
-        root.minsize(640, 480)
+        root.geometry("900x700")
+        root.minsize(760, 600)
+        root.configure(background="#111722")
+        self._configure_style()
+
+        header = ttk.Frame(root, padding=(22, 18, 22, 14), style="Header.TFrame")
+        header.pack(fill="x")
+        ttk.Label(header, text="TECHLAUNCHER", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(header, text="Игры, настройки и проверка компьютера в одном месте",
+                  style="Subtitle.TLabel").pack(anchor="w", pady=(4, 0))
 
         nb = ttk.Notebook(root)
-        nb.pack(fill="both", expand=False, padx=8, pady=(8, 4))
-        self.mc_tab = ttk.Frame(nb, padding=10)
-        self.scp_tab = ttk.Frame(nb, padding=10)
-        self.doc_tab = ttk.Frame(nb, padding=10)
+        nb.pack(fill="x", expand=False, padx=22, pady=(0, 12))
+        self.mc_tab = ttk.Frame(nb, padding=(18, 16))
+        self.scp_tab = ttk.Frame(nb, padding=(18, 16))
+        self.doc_tab = ttk.Frame(nb, padding=(18, 16))
+        self.transfer_tab = ttk.Frame(nb, padding=(18, 16))
         nb.add(self.mc_tab, text="Minecraft")
         nb.add(self.scp_tab, text="SCP: Containment Breach")
         nb.add(self.doc_tab, text="Проверка ПК")
+        nb.add(self.transfer_tab, text="Перенос данных")
         self._build_mc()
         self._build_scp()
         self._build_doctor()
+        self._build_transfer()
+        for tab in (self.mc_tab, self.scp_tab, self.doc_tab, self.transfer_tab):
+            self._style_card(tab)
 
-        bottom = ttk.Frame(root, padding=(8, 0, 8, 8))
+        bottom = ttk.Frame(root, padding=(22, 0, 22, 18))
         bottom.pack(fill="both", expand=True)
+        log_header = ttk.Frame(bottom)
+        log_header.pack(fill="x", pady=(0, 6))
+        ttk.Label(log_header, text="ЖУРНАЛ", style="Section.TLabel").pack(side="left")
         self.status = tk.StringVar(value="Готово")
-        ttk.Label(bottom, textvariable=self.status).pack(anchor="w")
+        ttk.Label(log_header, textvariable=self.status, style="Status.TLabel").pack(side="right")
         self.bar = ttk.Progressbar(bottom, mode="determinate", maximum=1000)
-        self.bar.pack(fill="x", pady=(2, 4))
+        self.bar.pack(fill="x", pady=(0, 8))
         frame = ttk.Frame(bottom)
         frame.pack(fill="both", expand=True)
-        self.log_text = tk.Text(frame, height=10, wrap="word", state="disabled")
+        self.log_text = tk.Text(frame, height=8, wrap="word", state="disabled",
+                                background="#1a2433", foreground="#d7e1ef",
+                                insertbackground="#ffffff", relief="flat", borderwidth=0,
+                                padx=12, pady=10, font=("TkFixedFont", 10))
         scroll = ttk.Scrollbar(frame, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scroll.set)
         self.log_text.pack(side="left", fill="both", expand=True)
@@ -99,6 +125,55 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(100, self._poll)
         self.run_task(self._load_versions, "Загрузка списка версий...")
+
+    def _configure_style(self) -> None:
+        style = self.ttk.Style(self.root)
+        style.theme_use("clam")
+        bg, panel, field = "#111722", "#1a2433", "#253247"
+        text, muted, accent = "#edf3fc", "#aebed2", "#58c99a"
+        style.configure(".", font=("TkDefaultFont", 10), background=bg, foreground=text)
+        style.configure("TFrame", background=bg)
+        style.configure("Header.TFrame", background=bg)
+        style.configure("Brand.TLabel", background=bg, foreground=text,
+                        font=("TkDefaultFont", 18, "bold"))
+        style.configure("Subtitle.TLabel", background=bg, foreground=muted)
+        style.configure("Section.TLabel", background=bg, foreground=muted,
+                        font=("TkDefaultFont", 9, "bold"))
+        style.configure("Status.TLabel", background=bg, foreground=accent)
+        style.configure("TNotebook", background=bg, borderwidth=0)
+        style.configure("TNotebook.Tab", background="#253247", foreground=muted,
+                        padding=(18, 10), borderwidth=0)
+        style.map("TNotebook.Tab", background=[("selected", panel), ("active", "#304158")],
+                  foreground=[("selected", text)])
+        style.configure("TNotebook.Client", background=panel, borderwidth=0)
+        style.configure("Card.TFrame", background=panel)
+        style.configure("Card.TLabel", background=panel, foreground=text)
+        style.configure("Card.TCheckbutton", background=panel, foreground=text)
+        style.map("Card.TCheckbutton", background=[("active", panel)], foreground=[("disabled", muted)])
+        style.configure("TButton", padding=(12, 8), background="#304158", foreground=text,
+                        borderwidth=0, focuscolor=accent)
+        style.map("TButton", background=[("pressed", "#3e536d"), ("active", "#3e536d")],
+                  foreground=[("disabled", muted)])
+        style.configure("Accent.TButton", background="#58c99a", foreground="#10231b",
+                        font=("TkDefaultFont", 10, "bold"))
+        style.map("Accent.TButton", background=[("pressed", "#42b585"), ("active", "#79d9af")])
+        for name in ("TEntry", "TCombobox", "TSpinbox"):
+            style.configure(name, fieldbackground=field, foreground=text, padding=6,
+                            borderwidth=0, arrowcolor=text)
+            style.map(name, fieldbackground=[("readonly", field), ("disabled", "#202b39")],
+                      foreground=[("readonly", text), ("disabled", muted)])
+        style.configure("Horizontal.TProgressbar", background=accent, troughcolor=panel,
+                        borderwidth=0, thickness=5)
+
+    def _style_card(self, widget) -> None:
+        if isinstance(widget, self.ttk.Frame):
+            widget.configure(style="Card.TFrame")
+        elif isinstance(widget, self.ttk.Label):
+            widget.configure(style="Card.TLabel")
+        elif isinstance(widget, self.ttk.Checkbutton):
+            widget.configure(style="Card.TCheckbutton")
+        for child in widget.winfo_children():
+            self._style_card(child)
 
     # ------------------------------------------------------------ общее
 
@@ -124,8 +199,14 @@ class App:
                 fn()
                 self.queue.put(("done", None))
             except LauncherError as e:
+                if status in ("Запуск SCP:CB...", "Скачивание SCP:CB..."):
+                    with self.scp_diagnostic_lock:
+                        self.scp_diagnostic.append(f"Ошибка: {e}")
                 self.queue.put(("done", str(e)))
             except Exception as e:  # noqa: BLE001
+                if status in ("Запуск SCP:CB...", "Скачивание SCP:CB..."):
+                    with self.scp_diagnostic_lock:
+                        self.scp_diagnostic.append(f"Ошибка: {e}")
                 self.log(traceback.format_exc())
                 self.queue.put(("done", f"непредвиденная ошибка: {e!r}"))
 
@@ -175,9 +256,16 @@ class App:
             fmt = mc_launch.LogFormatter() if minecraft else None
             if proc.stdout is not None:
                 for line in proc.stdout:
+                    if name == "SCP:CB":
+                        with self.scp_diagnostic_lock:
+                            self.scp_diagnostic.append(line.rstrip()[:1000])
                     for out in (fmt.feed(line) if fmt else [line]):
                         self.log(out)
-            self.log(f"{name} завершилась с кодом {proc.wait()}")
+            code = proc.wait()
+            if name == "SCP:CB":
+                with self.scp_diagnostic_lock:
+                    self.scp_diagnostic.append(f"Игра завершилась с кодом {code}")
+            self.log(f"{name} завершилась с кодом {code}")
         threading.Thread(target=reader, daemon=True).start()
 
     def _popen_kwargs(self) -> dict:
@@ -198,6 +286,8 @@ class App:
         self.root.destroy()
 
     def _save_settings(self) -> None:
+        if self.transfer_restored:
+            return
         s = self.settings
         s.set("username", self.nick.get().strip())
         s.set("mc_version", self.version.get().strip())
@@ -247,10 +337,161 @@ class App:
 
         buttons = ttk.Frame(f)
         buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        ttk.Button(buttons, text="▶  Играть", command=self._mc_play).pack(side="left", ipadx=20, ipady=4)
+        ttk.Button(buttons, text="▶  Играть", style="Accent.TButton", command=self._mc_play).pack(side="left", ipadx=20, ipady=4)
         ttk.Button(buttons, text="Папка игры (моды, сохранения)",
                    command=lambda: self._open_folder(self.layout.mc_game)).pack(side="left", padx=8)
+        tools = ttk.Frame(f)
+        tools.grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Button(tools, text="Добавить мод .jar", command=self._mc_add_mod).pack(side="left")
+        ttk.Button(tools, text="Сохранить миры", command=lambda: self._backup_dialog("minecraft")).pack(side="left", padx=8)
+        ttk.Button(tools, text="Восстановить миры", command=lambda: self._restore_dialog("minecraft")).pack(side="left")
+        ttk.Button(buttons, text="Каталог модов", command=self._mc_catalog).pack(side="left")
         self._fill_accounts()
+
+    def _mc_catalog(self) -> None:
+        tk, ttk = self.tk, self.ttk
+        win = tk.Toplevel(self.root)
+        win.title("Каталог модов Minecraft — Modrinth")
+        win.geometry("760x580")
+        win.minsize(680, 500)
+        win.configure(background="#111722")
+        outer = ttk.Frame(win, padding=16)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="КАТАЛОГ MODRINTH", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(outer, text="Выберите версию игры и установленный загрузчик модов.",
+                  style="Subtitle.TLabel").pack(anchor="w", pady=(4, 12))
+        filters = ttk.Frame(outer)
+        filters.pack(fill="x")
+        ttk.Label(filters, text="Версия").pack(side="left")
+        current = self.version.get().strip()
+        if current in ("", "release", "latest") and self.manifest:
+            current = self.manifest.get("latest", {}).get("release", "")
+        game_version = tk.StringVar(value=current if current not in ("release", "latest") else "")
+        ttk.Entry(filters, textvariable=game_version, width=15).pack(side="left", padx=(6, 14))
+        ttk.Label(filters, text="Загрузчик").pack(side="left")
+        loader = tk.StringVar(value="fabric")
+        ttk.Combobox(filters, textvariable=loader, values=modrinth.LOADERS,
+                     state="readonly", width=12).pack(side="left", padx=6)
+        search_row = ttk.Frame(outer)
+        search_row.pack(fill="x", pady=(12, 8))
+        query = tk.StringVar()
+        entry = ttk.Entry(search_row, textvariable=query)
+        entry.pack(side="left", fill="x", expand=True)
+        info = tk.StringVar(value="Поиск покажет моды для выбранной версии и загрузчика.")
+        state = {"hits": [], "version": "", "loader": ""}
+
+        def open_mod(hit):
+            details = tk.Toplevel(win)
+            details.title(hit.get("title", "Мод"))
+            details.geometry("580x420")
+            details.configure(background="#111722")
+            panel = ttk.Frame(details, padding=20)
+            panel.pack(fill="both", expand=True)
+            ttk.Label(panel, text=hit.get("title", "Мод"), style="Brand.TLabel", wraplength=520).pack(anchor="w")
+            ttk.Label(panel, text="Автор: " + hit.get("author", "не указан"), style="Subtitle.TLabel").pack(anchor="w", pady=(6, 14))
+            ttk.Label(panel, text=hit.get("description", "Описание отсутствует"), wraplength=520,
+                      justify="left").pack(anchor="w")
+            ttk.Label(panel, text=f"Minecraft {state['version']}  ·  {state['loader']}",
+                      style="Subtitle.TLabel").pack(anchor="w", pady=14)
+            ttk.Button(panel, text="Установить мод", style="Accent.TButton",
+                       command=lambda: install_selected(hit)).pack(anchor="w")
+            def open_site():
+                import webbrowser
+                webbrowser.open("https://modrinth.com/mod/" + hit["project_id"])
+            ttk.Button(panel, text="Открыть полное описание на Modrinth", command=open_site).pack(anchor="w", pady=8)
+
+        results = Cards(outer, self, open_mod)
+        ttk.Label(outer, textvariable=info, style="Subtitle.TLabel", wraplength=700).pack(anchor="w", pady=8)
+
+        def display(hits, version, loader_name):
+            if not win.winfo_exists():
+                return
+            state.update(hits=hits, version=version, loader=loader_name)
+            results.show(hits)
+            info.set(f"Найдено: {len(hits)}" if hits else "Моды не найдены. Попробуйте другой запрос или версию.")
+
+        def do_search(event=None):
+            version, loader_name, term = game_version.get().strip(), loader.get(), query.get().strip()
+            state["hits"] = []
+            results.show([])
+            info.set("Поиск модов...")
+            def task():
+                hits = modrinth.search(term, version, loader_name)
+                self.call(display, hits, version, loader_name)
+            self.run_task(task, "Поиск модов Modrinth...")
+
+        def install_selected(hit):
+            version, loader_name = state["version"], state["loader"]
+            from tkinter import messagebox
+            if not messagebox.askyesno("Установка мода", f"Установить {hit['title']} для Minecraft {version} ({loader_name})?\n\nНужен установленный загрузчик {loader_name}. Обязательные зависимости также будут скачаны.", parent=win):
+                return
+            def task():
+                files = modrinth.plan(hit["project_id"], version, loader_name)
+                installed = modrinth.install(files, self.layout.mc_game / "mods")
+                self.log(f"Modrinth: {hit['title']}; установлено файлов: {len(installed)}")
+                self.call(messagebox.showinfo, "Мод установлен", f"{hit['title']}: готово. Новых файлов: {len(installed)}.")
+            self.run_task(task, "Установка мода и зависимостей...")
+
+        ttk.Button(search_row, text="Найти", command=do_search).pack(side="left", padx=(8, 0))
+        entry.bind("<Return>", do_search)
+        entry.focus_set()
+        if game_version.get():
+            win.after(100, do_search)
+
+    def _mc_add_mod(self) -> None:
+        from tkinter import filedialog, messagebox
+        path = filedialog.askopenfilename(title="Выберите мод Minecraft", filetypes=[("Моды Minecraft", "*.jar")])
+        if not path:
+            return
+        def task() -> None:
+            dest = backups.install_mod(Path(path), self.layout.mc_game / "mods")
+            self.log(f"Мод добавлен: {dest.name}. Проверьте версию Minecraft и загрузчик модов.")
+            self.call(messagebox.showinfo, "Мод добавлен", "Файл добавлен в папку mods. Для работы нужен совместимый загрузчик модов (например, Forge или Fabric) и подходящая версия Minecraft.")
+        self.run_task(task, "Добавление мода...")
+
+    def _saves_path(self, game: str) -> Path:
+        if game == "minecraft":
+            return self.layout.mc_game / "saves"
+        name = self.scp_instance.get()
+        if not name:
+            raise LauncherError("Сначала выберите установленную копию SCP:CB")
+        return scpcb.get_instance(self.layout, name).exe_path.parent / "Saves"
+
+    def _backup_dialog(self, game: str) -> None:
+        from tkinter import filedialog, messagebox
+        try:
+            source = self._saves_path(game)
+        except LauncherError as e:
+            messagebox.showerror("Сохранения", str(e), parent=self.root)
+            return
+        path = filedialog.asksaveasfilename(title="Куда сохранить копию", defaultextension=".zip",
+                                            initialfile=f"{game}-saves.zip", filetypes=[("Архив ZIP", "*.zip")])
+        if not path:
+            return
+        def task() -> None:
+            backups.backup_saves(source, Path(path), game)
+            self.log(f"Копия сохранений создана: {path}")
+            self.call(messagebox.showinfo, "Готово", f"Копия сохранена:\n{path}")
+        self.run_task(task, "Создание копии сохранений...")
+
+    def _restore_dialog(self, game: str) -> None:
+        from tkinter import filedialog, messagebox
+        try:
+            destination = self._saves_path(game)
+        except LauncherError as e:
+            messagebox.showerror("Сохранения", str(e), parent=self.root)
+            return
+        path = filedialog.askopenfilename(title="Выберите копию сохранений", filetypes=[("Архив ZIP", "*.zip")])
+        if not path:
+            return
+        if not messagebox.askyesno("Восстановить сохранения", "Закройте игру перед восстановлением. Текущие сохранения будут оставлены в отдельной папке рядом. Продолжить?", parent=self.root):
+            return
+        def task() -> None:
+            previous = backups.restore_saves(Path(path), destination, game)
+            detail = f"Прежние сохранения: {previous}" if previous else "Сохранения восстановлены."
+            self.log(detail)
+            self.call(messagebox.showinfo, "Восстановление завершено", detail)
+        self.run_task(task, "Восстановление сохранений...")
 
     def _load_versions(self) -> None:
         self.manifest = mc_versions.manifest(self.layout)
@@ -403,18 +644,127 @@ class App:
 
         buttons = ttk.Frame(f)
         buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        ttk.Button(buttons, text="▶  Играть", command=self._scp_play).pack(side="left", ipadx=20, ipady=4)
+        ttk.Button(buttons, text="▶  Играть", style="Accent.TButton", command=self._scp_play).pack(side="left", ipadx=20, ipady=4)
         ttk.Button(buttons, text="Скачать игру (235 МБ)", command=self._scp_install).pack(side="left", padx=8)
         ttk.Button(buttons, text="Добавить мод (архив)...", command=self._scp_import).pack(side="left")
+        saves = ttk.Frame(f)
+        saves.grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Button(saves, text="Сохранить игру", command=lambda: self._backup_dialog("scp")).pack(side="left")
+        ttk.Button(saves, text="Восстановить сохранения", command=lambda: self._restore_dialog("scp")).pack(side="left", padx=8)
+        ttk.Button(saves, text="Каталог модов", command=self._scp_catalog).pack(side="left")
         if wine.needs_wine():
             ttk.Label(f, text="На Linux игра запускается через Wine; если его нет, лаунчер "
                               "предложит скачать (без прав администратора).",
-                      foreground="gray").grid(row=5, column=0, columnspan=2, sticky="w", pady=(10, 0))
+                      foreground="#aebed2", wraplength=680).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
             wb = ttk.Frame(f)
-            wb.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            wb.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
             ttk.Button(wb, text="Закрыть зависшую игру", command=self._wine_kill).pack(side="left")
             ttk.Button(wb, text="Обновить Wine", command=self._wine_update).pack(side="left", padx=8)
             ttk.Button(wb, text="Сбросить настройки Wine", command=self._wine_reset).pack(side="left")
+
+    def _scp_catalog(self) -> None:
+        tk, ttk = self.tk, self.ttk
+        win = tk.Toplevel(self.root)
+        win.title("Каталог модов SCP: Containment Breach")
+        win.geometry("760x580")
+        win.configure(background="#111722")
+        frame = ttk.Frame(win, padding=18)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="МОДЫ SCP:CB", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(frame, text="Моды из каталога ModDB. Выберите карточку, чтобы узнать больше.",
+                  style="Subtitle.TLabel", wraplength=600).pack(anchor="w", pady=(6, 12))
+
+        def open_mod(hit):
+            details = tk.Toplevel(win)
+            details.title(hit["title"])
+            details.geometry("580x400")
+            details.configure(background="#111722")
+            panel = ttk.Frame(details, padding=20)
+            panel.pack(fill="both", expand=True)
+            ttk.Label(panel, text=hit["title"], style="Brand.TLabel", wraplength=520).pack(anchor="w")
+            ttk.Label(panel, text=hit.get("description") or "Описание доступно на странице мода.",
+                      wraplength=520, justify="left").pack(anchor="w", pady=16)
+            def open_site():
+                import webbrowser
+                webbrowser.open(hit["url"])
+            ttk.Button(panel, text="Открыть мод на ModDB", command=open_site).pack(anchor="w")
+            ttk.Label(panel, text="Автоматическая установка поддерживает ZIP с полной игрой. Патчи и установщики могут требовать ручной установки.",
+                      style="Subtitle.TLabel", wraplength=520).pack(anchor="w", pady=10)
+            def choose_file():
+                chooser = tk.Toplevel(details)
+                chooser.title("Файлы мода")
+                chooser.geometry("650x380")
+                chooser.configure(background="#111722")
+                content = ttk.Frame(chooser, padding=16)
+                content.pack(fill="both", expand=True)
+                status = tk.StringVar(value="Загрузка списка файлов ModDB...")
+                ttk.Label(content, textvariable=status, style="Subtitle.TLabel").pack(anchor="w", pady=(0, 8))
+                listing = tk.Listbox(content, background="#1a2433", foreground="#edf3fc",
+                                     selectbackground="#3c705f", relief="flat", font=("TkDefaultFont", 10))
+                listing.pack(fill="both", expand=True)
+                state = {"files": []}
+                def display(files):
+                    if not chooser.winfo_exists():
+                        return
+                    state["files"] = files
+                    for file in files:
+                        listing.insert("end", file["title"])
+                    status.set("Выберите полный ZIP с игрой" if files else "Файлы не найдены")
+                def load():
+                    try:
+                        self.call(display, moddb.files(hit["url"]))
+                    except LauncherError as e:
+                        self.call(status.set, str(e))
+                def install_file():
+                    selected = listing.curselection()
+                    if not selected:
+                        status.set("Выберите файл из списка")
+                        return
+                    file = state["files"][selected[0]]
+                    from tkinter import messagebox
+                    if not messagebox.askyesno("Установка мода", f"Скачать «{file['title']}» с ModDB и установить отдельно?\n\nВыбирайте полную версию в ZIP, а не патч. Закройте игру перед запуском мода.", parent=chooser):
+                        return
+                    def task():
+                        inst = moddb.install(file["url"], self.layout,
+                            progress=lambda b, t, f, tf: self.progress("ModDB", b, t, f, tf), log=self.log)
+                        self.call(self._fill_scp)
+                        self.call(self.scp_instance.set, inst.name)
+                        self.call(messagebox.showinfo, "Мод установлен", f"Создана отдельная копия: {inst.name}")
+                    self.run_task(task, "Скачивание и установка мода с ModDB...")
+                ttk.Button(content, text="Скачать и установить", style="Accent.TButton", command=install_file).pack(anchor="w", pady=8)
+                threading.Thread(target=load, daemon=True).start()
+            ttk.Button(panel, text="Выбрать файл и установить", style="Accent.TButton", command=choose_file).pack(anchor="w")
+            if hit.get("url", "").rstrip("/").endswith("/scp-containment-breach-ultimate-edition"):
+                ttk.Button(panel, text="Установить проверенную версию", style="Accent.TButton",
+                           command=lambda: install_selected(scpcb.CATALOG_MODS[0])).pack(anchor="w")
+
+        cards = Cards(frame, self, open_mod)
+        status = tk.StringVar(value="Загрузка каталога ModDB...")
+        ttk.Label(frame, textvariable=status, style="Subtitle.TLabel", wraplength=650).pack(anchor="w", pady=8)
+
+        def install_selected(item):
+            from tkinter import messagebox
+            if not messagebox.askyesno("Установка мода", f"Скачать {item['name']} ({item['size'] // 2**20} МБ) и установить как отдельную игру?", parent=win):
+                return
+            def task():
+                inst = scpcb.install_catalog_mod(self.layout, item,
+                    progress=lambda b, t, f, tf: self.progress("Мод SCP:CB", b, t, f, tf), log=self.log)
+                self.call(self._fill_scp)
+                self.call(self.scp_instance.set, inst.name)
+                self.call(messagebox.showinfo, "Мод установлен", f"Установлена копия: {inst.name}")
+            self.run_task(task, "Установка мода SCP:CB...")
+
+        def display(hits):
+            if win.winfo_exists():
+                cards.show(hits)
+                status.set(f"Модов на странице: {len(hits)} · источник: ModDB")
+
+        def load():
+            try:
+                self.call(display, moddb.browse())
+            except LauncherError as e:
+                self.call(status.set, str(e))
+        threading.Thread(target=load, daemon=True).start()
 
     def _wine_kill(self) -> None:
         def task() -> None:
@@ -496,6 +846,9 @@ class App:
             resolution = None
         name = self.scp_instance.get()
         fullscreen, skip = bool(self.scp_full.get()), bool(self.scp_skip.get())
+        with self.scp_diagnostic_lock:
+            self.scp_diagnostic.clear()
+            self.scp_diagnostic.append(f"Запуск SCP:CB: {name}")
 
         def task() -> None:
             if need_wine:
@@ -512,24 +865,114 @@ class App:
 
     def _build_doctor(self) -> None:
         tk, ttk, f = self.tk, self.ttk, self.doc_tab
-        ttk.Button(f, text="Проверить компьютер", command=self._doctor).pack(anchor="w")
-        self.doc_text = tk.Text(f, height=12, wrap="word", state="disabled")
+        row = ttk.Frame(f)
+        row.pack(fill="x")
+        ttk.Button(row, text="Создать диагностику", style="Accent.TButton", command=self._doctor).pack(side="left")
+        ttk.Button(row, text="Скопировать текст", command=self._copy_report).pack(side="left", padx=8)
+        ttk.Button(row, text="Сохранить в файл", command=self._save_report).pack(side="left")
+        ttk.Label(f, text="Попробуйте запустить SCP:CB, затем создайте отчёт и отправьте его текстом.",
+                  wraplength=670).pack(anchor="w", pady=(8, 0))
+        self.doc_text = tk.Text(f, height=8, wrap="word", state="disabled",
+                                background="#253247", foreground="#edf3fc", relief="flat",
+                                padx=10, pady=8, font=("TkFixedFont", 10))
         self.doc_text.pack(fill="both", expand=True, pady=(6, 0))
 
     def _doctor(self) -> None:
+        with self.scp_diagnostic_lock:
+            recent = "\n".join(self.scp_diagnostic)
         def task() -> None:
-            checks = doctor.run(self.layout)
-            lines = []
-            for c in checks:
-                lines.append(f"[{c.status}] {c.title}: {c.detail}")
-                if c.advice:
-                    lines.append(f"      -> {c.advice}")
-            self.call(self._show_doctor, "\n".join(lines))
+            text = doctor.report(self.layout, recent)
+            self.call(self._show_doctor, text)
         self.run_task(task, "Проверка компьютера...")
 
+    def _copy_report(self) -> None:
+        from tkinter import messagebox
+        if not self.diagnostic_report:
+            messagebox.showinfo("Диагностика", "Сначала нажмите «Создать диагностику».", parent=self.root)
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.diagnostic_report)
+        self.status.set("Отчёт скопирован")
+
+    def _save_report(self) -> None:
+        from tkinter import filedialog, messagebox
+        if not self.diagnostic_report:
+            messagebox.showinfo("Диагностика", "Сначала нажмите «Создать диагностику».", parent=self.root)
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, title="Сохранить диагностику",
+                                            initialfile="techlauncher-diagnostics.txt", defaultextension=".txt",
+                                            filetypes=[("Текстовый файл", "*.txt")])
+        if path:
+            try:
+                Path(path).write_text(self.diagnostic_report, encoding="utf-8")
+                self.status.set("Отчёт сохранён")
+            except OSError as e:
+                messagebox.showerror("Диагностика", f"Не удалось сохранить отчёт: {e}", parent=self.root)
+
     def _show_doctor(self, text: str) -> None:
+        self.diagnostic_report = text
         t = self.doc_text
         t.configure(state="normal")
         t.delete("1.0", "end")
         t.insert("end", text)
         t.configure(state="disabled")
+
+    # ------------------------------------------------------------ перенос через облако
+
+    def _build_transfer(self) -> None:
+        ttk, frame = self.ttk, self.transfer_tab
+        ttk.Label(frame, text="ПЕРЕНОС МЕЖДУ КОМПЬЮТЕРАМИ",
+                  style="Card.TLabel", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        ttk.Label(frame, text="1. Закройте игры и создайте архив.\n"
+                              "2. Загрузите его на свой Яндекс Диск через браузер.\n"
+                              "3. На другом ПК скачайте архив и восстановите его здесь.",
+                  justify="left", wraplength=670).pack(anchor="w", pady=(10, 12))
+        actions = ttk.Frame(frame)
+        actions.pack(anchor="w")
+        ttk.Button(actions, text="Создать архив", style="Accent.TButton", command=self._transfer_export).pack(side="left")
+        ttk.Button(actions, text="Открыть Яндекс Диск", command=self._open_yandex_disk).pack(side="left", padx=8)
+        ttk.Button(actions, text="Восстановить архив", command=self._transfer_import).pack(side="left")
+        ttk.Label(frame, text="Вход в Яндекс — в браузере под вашим аккаунтом. "
+                              "Загрузка и скачивание архива выполняются вручную.\n"
+                              "Архив содержит файлы Minecraft, копии SCP и настройки; "
+                              "он может быть большим. Аккаунты Microsoft и Wine не включаются.",
+                  justify="left", wraplength=670).pack(anchor="w", pady=(12, 0))
+
+    @staticmethod
+    def _open_yandex_disk() -> None:
+        import webbrowser
+        webbrowser.open("https://disk.yandex.ru/client/disk")
+
+    def _transfer_export(self) -> None:
+        from tkinter import filedialog, messagebox
+        path = filedialog.asksaveasfilename(parent=self.root, title="Создать архив для Яндекс Диска",
+                                            initialfile="techlauncher-data.zip", defaultextension=".zip",
+                                            filetypes=[("Архив ZIP", "*.zip")])
+        if not path:
+            return
+        self._save_settings()
+        def finish():
+            self.log(f"Архив создан: {path}")
+            if messagebox.askyesno("Архив готов", f"Архив создан:\n{path}\n\nОткрыть Яндекс Диск? Затем загрузите туда этот файл.", parent=self.root):
+                self._open_yandex_disk()
+        def task():
+            backups.create_transfer(self.layout, Path(path))
+            self.call(finish)
+        self.run_task(task, "Создание архива для переноса...")
+
+    def _transfer_import(self) -> None:
+        from tkinter import filedialog, messagebox
+        path = filedialog.askopenfilename(parent=self.root, title="Выберите скачанный архив TechLauncher",
+                                          filetypes=[("Архив ZIP", "*.zip")])
+        if not path:
+            return
+        if not messagebox.askyesno("Восстановление данных", "Закройте Minecraft и SCP:CB. Данные из архива заменят текущие, а прежние папки будут сохранены рядом. После восстановления перезапустите лаунчер. Продолжить?", parent=self.root):
+            return
+        def finish(previous):
+            self.transfer_restored = True
+            self.log("Данные восстановлены. Перезапустите лаунчер.")
+            messagebox.showinfo("Данные восстановлены", "Перезапустите лаунчер. Прежние данные сохранены в папках с окончанием .before-...", parent=self.root)
+        def task():
+            previous = backups.restore_transfer(self.layout, Path(path))
+            self.call(finish, previous)
+        self.run_task(task, "Восстановление данных...")
