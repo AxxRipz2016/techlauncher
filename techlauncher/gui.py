@@ -929,6 +929,7 @@ class App:
         ttk.Label(server, text="Личный сервер:").pack(side="left")
         self.personal_url = self.tk.StringVar(value=self.settings.get("personal_server_url", "http://127.0.0.1:3055"))
         ttk.Entry(server, textvariable=self.personal_url).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(server, text="Вставить", command=self._paste_personal_url).pack(side="left", padx=(0, 8))
         ttk.Button(server, text="Войти", command=self._personal_login).pack(side="left")
         ttk.Button(server, text="Выйти", command=self._personal_logout).pack(side="left", padx=(8, 0))
         self.personal_status = self.tk.StringVar(value="Не подключено")
@@ -947,6 +948,17 @@ class App:
         ttk.Button(actions, text="Восстановить архив", command=self._transfer_import).pack(side="left")
         ttk.Label(frame, text="Архив может быть большим. Аккаунты Microsoft и Wine не включаются.",
                   justify="left", wraplength=670).pack(anchor="w", pady=(8, 0))
+
+    def _paste_personal_url(self) -> None:
+        from tkinter import messagebox
+        try:
+            value = self.root.clipboard_get().strip()
+        except self.tk.TclError:
+            value = ""
+        if not value:
+            messagebox.showinfo("Личный сервер", "Скопируйте адрес сервера и нажмите «Вставить» ещё раз.", parent=self.root)
+            return
+        self.personal_url.set(value)
 
     def _personal_login(self) -> None:
         from tkinter import simpledialog
