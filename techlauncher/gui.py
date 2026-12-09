@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import LauncherError, __version__, backups, doctor, moddb, scpcb, wine
+from . import LauncherError, __version__, backups, doctor, moddb, personal_sync, scpcb, wine
 from .catalog_ui import Cards
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
@@ -68,6 +68,7 @@ class App:
         self.busy = False
         self.cancel_login = False
         self.transfer_restored = False
+        self.personal_client = None
         self.scp_diagnostic = deque(maxlen=150)
         self.scp_diagnostic_lock = threading.Lock()
         self.diagnostic_report = ""
@@ -923,20 +924,92 @@ class App:
         ttk, frame = self.ttk, self.transfer_tab
         ttk.Label(frame, text="ПЕРЕНОС МЕЖДУ КОМПЬЮТЕРАМИ",
                   style="Card.TLabel", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="1. Закройте игры и создайте архив.\n"
-                              "2. Загрузите его на свой Яндекс Диск через браузер.\n"
-                              "3. На другом ПК скачайте архив и восстановите его здесь.",
-                  justify="left", wraplength=670).pack(anchor="w", pady=(10, 12))
+        server = ttk.Frame(frame)
+        server.pack(fill="x", pady=(10, 0))
+        ttk.Label(server, text="Личный сервер:").pack(side="left")
+        self.personal_url = self.tk.StringVar(value=self.settings.get("personal_server_url", "http://127.0.0.1:3055"))
+        ttk.Entry(server, textvariable=self.personal_url).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(server, text="Войти", command=self._personal_login).pack(side="left")
+        ttk.Button(server, text="Выйти", command=self._personal_logout).pack(side="left", padx=(8, 0))
+        self.personal_status = self.tk.StringVar(value="Не подключено")
+        ttk.Label(frame, textvariable=self.personal_status).pack(anchor="w", pady=(4, 0))
+        buttons = ttk.Frame(frame)
+        buttons.pack(anchor="w", pady=(8, 0))
+        ttk.Button(buttons, text="Сохранить на сервер", style="Accent.TButton", command=self._personal_save).pack(side="left")
+        ttk.Button(buttons, text="Загрузить с сервера", command=self._personal_restore).pack(side="left", padx=8)
+        ttk.Label(frame, text="Для подключения с другого ПК нужен HTTPS-адрес. Пароль не сохраняется. "
+                              "Перед переносом закройте игры.", justify="left", wraplength=670).pack(anchor="w", pady=(8, 0))
+        ttk.Label(frame, text="ИЛИ АРХИВ ЧЕРЕЗ ЯНДЕКС ДИСК", font=("TkDefaultFont", 9, "bold")).pack(anchor="w", pady=(10, 4))
         actions = ttk.Frame(frame)
         actions.pack(anchor="w")
         ttk.Button(actions, text="Создать архив", style="Accent.TButton", command=self._transfer_export).pack(side="left")
         ttk.Button(actions, text="Открыть Яндекс Диск", command=self._open_yandex_disk).pack(side="left", padx=8)
         ttk.Button(actions, text="Восстановить архив", command=self._transfer_import).pack(side="left")
-        ttk.Label(frame, text="Вход в Яндекс — в браузере под вашим аккаунтом. "
-                              "Загрузка и скачивание архива выполняются вручную.\n"
-                              "Архив содержит файлы Minecraft, копии SCP и настройки; "
-                              "он может быть большим. Аккаунты Microsoft и Wine не включаются.",
-                  justify="left", wraplength=670).pack(anchor="w", pady=(12, 0))
+        ttk.Label(frame, text="Архив может быть большим. Аккаунты Microsoft и Wine не включаются.",
+                  justify="left", wraplength=670).pack(anchor="w", pady=(8, 0))
+
+    def _personal_login(self) -> None:
+        from tkinter import simpledialog
+        url = self.personal_url.get().strip()
+        try:
+            client = personal_sync.Client(url)
+        except LauncherError as e:
+            from tkinter import messagebox
+            messagebox.showerror("Личный сервер", str(e), parent=self.root)
+            return
+        username = simpledialog.askstring("Личный сервер", "Личный логин:", parent=self.root)
+        if not username:
+            return
+        password = simpledialog.askstring("Личный сервер", "Пароль:", show="*", parent=self.root)
+        if password is None:
+            return
+        def finish():
+            self.personal_client = client
+            self.settings.set("personal_server_url", url)
+            self.settings.save()
+            self.personal_status.set("Подключено к личному серверу")
+        def task():
+            client.login(username, password)
+            self.call(finish)
+        self.run_task(task, "Вход на личный сервер...")
+
+    def _personal_logout(self) -> None:
+        client = self.personal_client
+        self.personal_client = None
+        self.personal_status.set("Не подключено")
+        if client is not None:
+            def task():
+                client.logout()
+                self.log("Сессия личного сервера закрыта")
+            self.run_task(task, "Выход с личного сервера...")
+
+    def _personal_save(self) -> None:
+        from tkinter import messagebox
+        client = self.personal_client
+        if client is None:
+            messagebox.showinfo("Личный сервер", "Сначала войдите на личный сервер.", parent=self.root)
+            return
+        self._save_settings()
+        def task():
+            personal_sync.save(client, self.layout)
+            self.call(messagebox.showinfo, "Сохранено", "Копия сохранена на личном сервере.")
+        self.run_task(task, "Создание и отправка копии на сервер...")
+
+    def _personal_restore(self) -> None:
+        from tkinter import messagebox
+        client = self.personal_client
+        if client is None:
+            messagebox.showinfo("Личный сервер", "Сначала войдите на личный сервер.", parent=self.root)
+            return
+        if not messagebox.askyesno("Загрузка с сервера", "Закройте игры. Данные из копии заменят текущие; прежние папки сохранятся рядом. После загрузки перезапустите лаунчер. Продолжить?", parent=self.root):
+            return
+        def finish():
+            self.transfer_restored = True
+            messagebox.showinfo("Копия загружена", "Данные восстановлены. Перезапустите лаунчер.", parent=self.root)
+        def task():
+            personal_sync.restore(client, self.layout)
+            self.call(finish)
+        self.run_task(task, "Загрузка копии с личного сервера...")
 
     @staticmethod
     def _open_yandex_disk() -> None:

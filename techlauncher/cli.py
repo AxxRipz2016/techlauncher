@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from . import LauncherError, __version__, doctor, flatpak_exp, scpcb, wine
+from . import LauncherError, __version__, doctor, flatpak_exp, personal_server, scpcb, wine
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
 from .mc import versions as mc_versions
@@ -352,6 +352,13 @@ def cmd_flatpak_exp(args, layout: Layout) -> int:
     return flatpak_exp.obs(layout, args.flatpak_exp_cmd, prefix, log=info)
 
 
+def cmd_personal_server(args, layout: Layout) -> int:
+    directory = Path(args.directory).expanduser().resolve() if args.directory else layout.main_dir / "personal-server"
+    if not 1 <= args.port <= 65535:
+        raise LauncherError("Порт должен быть от 1 до 65535")
+    return personal_server.command(args.personal_server_cmd, directory, args.port)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="techlauncher",
                                 description="Лаунчер Minecraft и SCP: Containment Breach для учебных ПК. "
@@ -366,6 +373,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_gui)
     s = sub.add_parser("doctor", help="проверить компьютер")
     s.set_defaults(func=cmd_doctor)
+
+    ps = sub.add_parser("personal-server", help="личный сервер сохранений (только localhost)")
+    ps.add_argument("--directory", metavar="PATH", help="отдельная папка личного сервера")
+    ps.add_argument("--port", type=int, default=3055, help="локальный порт (по умолчанию 3055)")
+    actions = ps.add_subparsers(dest="personal_server_cmd", metavar="ДЕЙСТВИЕ")
+    actions.required = True
+    for action, description in (("init", "создать единственную учётную запись"),
+                                ("serve", "запустить локальный сервер")):
+        s = actions.add_parser(action, help=description)
+        s.set_defaults(func=cmd_personal_server)
 
     fp = sub.add_parser("flatpak-exp", help="[Linux] экспериментальный Flatpak и OBS без sudo")
     fp.add_argument("--prefix", metavar="PATH", help="пользовательский префикс с bin/flatpak или usr/bin/flatpak")
