@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
 
-from . import LauncherError, __version__, net, scpcb, wine
+from . import LauncherError, __version__, flatpak_exp, net, scpcb, wine
 from .mc import java as mc_java
 from .mc import versions as mc_versions
 from .paths import Layout, remove_file
@@ -172,6 +172,10 @@ def run(layout: Layout) -> List[Check]:
             checks.append(Check(WARN, "Графический сеанс", "нет DISPLAY/WAYLAND_DISPLAY",
                                 "запускайте из терминала на рабочем столе, не по SSH"))
         checks.append(_flatpak())
+        for item in flatpak_exp.diagnose(layout):
+            # Эксперимент не является обязательным для Minecraft и SCP:CB.
+            status = {"OK": OK, "INFO": INFO, "WARN": WARN, "FAIL": WARN}.get(item.status, INFO)
+            checks.append(Check(status, f"Flatpak эксперимент: {item.title}", item.detail))
 
     for title, url, important in SITES + (LINUX_SITES if linux else []):
         ok, detail = _reachable(url)

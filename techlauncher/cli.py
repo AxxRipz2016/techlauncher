@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from . import LauncherError, __version__, doctor, scpcb, wine
+from . import LauncherError, __version__, doctor, flatpak_exp, scpcb, wine
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
 from .mc import versions as mc_versions
@@ -341,6 +341,17 @@ def cmd_scp(args, layout: Layout) -> int:
 # ------------------------------------------------------------------ парсер
 
 
+def cmd_flatpak_exp(args, layout: Layout) -> int:
+    prefix = Path(args.prefix).expanduser().resolve() if args.prefix else None
+    if args.flatpak_exp_cmd in ("check", "inspect-rpm"):
+        checks = (flatpak_exp.inspect_rpm(Path(args.rpm_file)) if args.flatpak_exp_cmd == "inspect-rpm"
+                  else flatpak_exp.diagnose(layout, prefix))
+        for check in checks:
+            print(f"[{check.status}] {check.title}: {check.detail}")
+        return 1 if any(c.status == "FAIL" for c in checks) else 0
+    return flatpak_exp.obs(layout, args.flatpak_exp_cmd, prefix, log=info)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="techlauncher",
                                 description="Лаунчер Minecraft и SCP: Containment Breach для учебных ПК. "
@@ -355,6 +366,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_gui)
     s = sub.add_parser("doctor", help="проверить компьютер")
     s.set_defaults(func=cmd_doctor)
+
+    fp = sub.add_parser("flatpak-exp", help="[Linux] экспериментальный Flatpak и OBS без sudo")
+    fp.add_argument("--prefix", metavar="PATH", help="пользовательский префикс с bin/flatpak или usr/bin/flatpak")
+    fp_actions = fp.add_subparsers(dest="flatpak_exp_cmd", metavar="ДЕЙСТВИЕ")
+    fp_actions.required = True
+    for action, help_text in (("check", "диагностика совместимости"),
+                              ("install", "установить OBS в отдельное пользовательское хранилище"),
+                              ("run", "запустить установленную OBS")):
+        s = fp_actions.add_parser(action, help=help_text)
+        s.set_defaults(func=cmd_flatpak_exp)
+    s = fp_actions.add_parser("inspect-rpm", help="проверить метаданные, зависимости и подпись локального RPM")
+    s.add_argument("rpm_file", metavar="ФАЙЛ.rpm")
+    s.set_defaults(func=cmd_flatpak_exp)
 
     # --- Minecraft
     mc = sub.add_parser("mc", help="Minecraft").add_subparsers(dest="mc_cmd", metavar="ДЕЙСТВИЕ")

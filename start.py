@@ -144,7 +144,7 @@ def update(app: Path) -> None:
 
 PBS_API = "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"
 PBS_RE = re.compile(r"^cpython-3\.12\.\d+\+\d+-x86_64-unknown-linux-gnu-install_only_stripped\.tar\.gz$")
-COMMANDS = {"doctor", "mc", "scp", "wine", "-h", "--help", "--version"}
+COMMANDS = {"doctor", "mc", "scp", "wine", "flatpak-exp", "-h", "--help", "--version"}
 
 
 def wants_gui(args) -> bool:
