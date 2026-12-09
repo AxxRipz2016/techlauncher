@@ -87,6 +87,17 @@ class SavesTest(unittest.TestCase):
             self.assertEqual((layout.mc_game / "existing.txt").read_text(), "keep")
             self.assertFalse((root / "escape").exists())
 
+    def test_legacy_full_archive_without_mode_is_restored(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "old.zip"
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr(backups.PORTABLE_MARKER, json.dumps({"format": 1, "components": ["minecraft/game"]}))
+                zf.writestr("data/minecraft/game/saves/world/level.dat", b"old backup")
+            layout = Layout(root / "launcher")
+            backups.restore_transfer(layout, path)
+            self.assertEqual((layout.mc_game / "saves" / "world" / "level.dat").read_bytes(), b"old backup")
+
     def test_transfer_rolls_back_if_install_fails(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

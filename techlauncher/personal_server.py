@@ -20,6 +20,8 @@ from .backups import PORTABLE_MARKER
 
 MAX_ARCHIVE = 5 * 1024**3
 MAX_JSON = 4096
+BACKUP_FILES = {"/v1/backup": ("backup.zip", "backup.previous.zip"),
+                "/v1/backup/quick": ("backup.quick.zip", "backup.quick.previous.zip")}
 
 
 def init_account(directory: Path, username: str, password: str) -> None:
@@ -134,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, {"token": token, "expires_in": 3600})
 
     def do_PUT(self):
-        if self.path != "/v1/backup":
+        if self.path not in BACKUP_FILES:
             return self._json(404, {"error": "Не найдено"})
         if not self._authorized():
             return self._json(401, {"error": "Войдите заново"})
@@ -169,8 +171,12 @@ class Handler(BaseHTTPRequestHandler):
                 metadata = json.loads(archive.read(PORTABLE_MARKER).decode("utf-8"))
                 if metadata.get("format") != 1:
                     raise ValueError("неизвестный формат архива")
-            current = self.server.directory / "backup.zip"
-            previous = self.server.directory / "backup.previous.zip"
+                expected_mode = "quick" if self.path.endswith("/quick") else "full"
+                if metadata.get("mode", "full") != expected_mode:
+                    raise ValueError("тип архива не соответствует выбранной копии")
+            current_name, previous_name = BACKUP_FILES[self.path]
+            current = self.server.directory / current_name
+            previous = self.server.directory / previous_name
             if current.exists():
                 os.replace(str(current), str(previous))
             try:
@@ -188,12 +194,12 @@ class Handler(BaseHTTPRequestHandler):
             self.server.transfer.release()
 
     def do_GET(self):
-        if self.path != "/v1/backup":
+        if self.path not in BACKUP_FILES:
             return self._json(404, {"error": "Не найдено"})
         if not self._authorized():
             return self._json(401, {"error": "Войдите заново"})
         with self.server.transfer:
-            path = self.server.directory / "backup.zip"
+            path = self.server.directory / BACKUP_FILES[self.path][0]
             if not path.is_file():
                 return self._json(404, {"error": "Сохранённой копии пока нет"})
             with path.open("rb") as src:

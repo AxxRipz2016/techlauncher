@@ -69,3 +69,49 @@ class PersonalSyncTest(unittest.TestCase):
         with self.assertRaises(LauncherError):
             client.upload(broken)
         self.assertEqual(path.read_bytes(), before)
+
+    def test_quick_backup_is_separate_and_preserves_games_and_mods(self):
+        src, dst = Layout(self.root / "src"), Layout(self.root / "dst")
+        for layout in (src, dst):
+            (layout.mc_game / "saves" / "world").mkdir(parents=True)
+            (layout.mc_game / "mods").mkdir()
+            inst = layout.scp_instances / "my-scp"
+            (inst / "Saves").mkdir(parents=True)
+            (inst / "techlauncher-instance.json").write_text(json.dumps(
+                {"name": "my-scp", "version": "v1", "exe": "game.exe", "created": "now"}))
+            (inst / "game.exe").write_bytes(b"executable")
+        (src.mc_game / "saves" / "world" / "level.dat").write_bytes(b"source world")
+        (src.mc_game / "mods" / "mod.jar").write_bytes(b"source mod")
+        (src.scp_instances / "my-scp" / "Saves" / "save").write_bytes(b"source save")
+        (src.scp_instances / "my-scp" / "options.ini").write_text("source options")
+        (dst.mc_game / "mods" / "mod.jar").write_bytes(b"keep destination mod")
+        (dst.scp_instances / "my-scp" / "Saves" / "save").write_bytes(b"destination save")
+        client = personal_sync.Client(self.url)
+        client.login("owner", "long password 123")
+        personal_sync.save(client, src, "full")
+        full_before = (self.server.directory / "backup.zip").read_bytes()
+        personal_sync.save(client, src, "quick")
+        self.assertEqual((self.server.directory / "backup.zip").read_bytes(), full_before)
+        self.assertTrue((self.server.directory / "backup.quick.zip").is_file())
+        personal_sync.restore(client, dst, "quick")
+        self.assertEqual((dst.mc_game / "saves" / "world" / "level.dat").read_bytes(), b"source world")
+        self.assertEqual((dst.mc_game / "mods" / "mod.jar").read_bytes(), b"keep destination mod")
+        self.assertEqual((dst.scp_instances / "my-scp" / "game.exe").read_bytes(), b"executable")
+        self.assertEqual((dst.scp_instances / "my-scp" / "Saves" / "save").read_bytes(), b"source save")
+
+    def test_quick_restore_refuses_missing_scp_instance_before_changing_worlds(self):
+        src, dst = Layout(self.root / "src"), Layout(self.root / "dst")
+        (src.mc_game / "saves").mkdir(parents=True)
+        (src.mc_game / "saves" / "world").write_text("new")
+        (dst.mc_game / "saves").mkdir(parents=True)
+        (dst.mc_game / "saves" / "world").write_text("old")
+        inst = src.scp_instances / "my-scp"
+        (inst / "Saves").mkdir(parents=True)
+        (inst / "techlauncher-instance.json").write_text(json.dumps(
+            {"name": "my-scp", "version": "v1", "exe": "game.exe", "created": "now"}))
+        client = personal_sync.Client(self.url)
+        client.login("owner", "long password 123")
+        personal_sync.save(client, src, "quick")
+        with self.assertRaisesRegex(LauncherError, "my-scp"):
+            personal_sync.restore(client, dst, "quick")
+        self.assertEqual((dst.mc_game / "saves" / "world").read_text(), "old")

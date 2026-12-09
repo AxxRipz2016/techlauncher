@@ -77,7 +77,7 @@ class Client:
             self.token = None
             conn.close()
 
-    def upload(self, path: Path):
+    def upload(self, path: Path, mode: str = "full"):
         headers = self._headers()
         size = path.stat().st_size
         if not 0 < size <= MAX_ARCHIVE:
@@ -89,7 +89,7 @@ class Client:
         headers.update({"Content-Type": "application/zip", "Content-Length": str(size), "X-Content-SHA256": digest.hexdigest()})
         conn = self._connection()
         try:
-            conn.putrequest("PUT", self.base_path + "/v1/backup")
+            conn.putrequest("PUT", self.base_path + _backup_path(mode))
             for key, value in headers.items():
                 conn.putheader(key, value)
             conn.endheaders()
@@ -104,11 +104,11 @@ class Client:
         finally:
             conn.close()
 
-    def download(self, path: Path):
+    def download(self, path: Path, mode: str = "full"):
         headers = self._headers()
         conn = self._connection()
         try:
-            conn.request("GET", self.base_path + "/v1/backup", headers=headers)
+            conn.request("GET", self.base_path + _backup_path(mode), headers=headers)
             resp = conn.getresponse()
             if resp.status >= 400:
                 self._response(resp)
@@ -132,15 +132,21 @@ class Client:
             conn.close()
 
 
-def save(client: Client, layout):
-    with tempfile.TemporaryDirectory(prefix="techlauncher-personal-") as d:
-        archive = Path(d) / "backup.zip"
-        backups.create_transfer(layout, archive)
-        client.upload(archive)
+def _backup_path(mode: str) -> str:
+    if mode not in ("full", "quick"):
+        raise LauncherError("Неизвестный тип копии")
+    return "/v1/backup/quick" if mode == "quick" else "/v1/backup"
 
 
-def restore(client: Client, layout):
+def save(client: Client, layout, mode: str = "full"):
     with tempfile.TemporaryDirectory(prefix="techlauncher-personal-") as d:
         archive = Path(d) / "backup.zip"
-        client.download(archive)
+        backups.create_transfer(layout, archive, mode)
+        client.upload(archive, mode)
+
+
+def restore(client: Client, layout, mode: str = "full"):
+    with tempfile.TemporaryDirectory(prefix="techlauncher-personal-") as d:
+        archive = Path(d) / "backup.zip"
+        client.download(archive, mode)
         return backups.restore_transfer(layout, archive)

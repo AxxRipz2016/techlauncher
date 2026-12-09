@@ -151,6 +151,8 @@ class App:
         style.configure("Card.TLabel", background=panel, foreground=text)
         style.configure("Card.TCheckbutton", background=panel, foreground=text)
         style.map("Card.TCheckbutton", background=[("active", panel)], foreground=[("disabled", muted)])
+        style.configure("Card.TRadiobutton", background=panel, foreground=text)
+        style.map("Card.TRadiobutton", background=[("active", panel)], foreground=[("disabled", muted)])
         style.configure("TButton", padding=(12, 8), background="#304158", foreground=text,
                         borderwidth=0, focuscolor=accent)
         style.map("TButton", background=[("pressed", "#3e536d"), ("active", "#3e536d")],
@@ -173,6 +175,8 @@ class App:
             widget.configure(style="Card.TLabel")
         elif isinstance(widget, self.ttk.Checkbutton):
             widget.configure(style="Card.TCheckbutton")
+        elif isinstance(widget, self.ttk.Radiobutton):
+            widget.configure(style="Card.TRadiobutton")
         for child in widget.winfo_children():
             self._style_card(child)
 
@@ -934,11 +938,18 @@ class App:
         ttk.Button(server, text="Выйти", command=self._personal_logout).pack(side="left", padx=(8, 0))
         self.personal_status = self.tk.StringVar(value="Не подключено")
         ttk.Label(frame, textvariable=self.personal_status).pack(anchor="w", pady=(4, 0))
+        choices = ttk.Frame(frame)
+        choices.pack(anchor="w", pady=(4, 0))
+        self.personal_mode = self.tk.StringVar(value="quick")
+        ttk.Radiobutton(choices, text="Быстро: сохранения и настройки", variable=self.personal_mode,
+                        value="quick").pack(side="left")
+        ttk.Radiobutton(choices, text="Полный архив", variable=self.personal_mode,
+                        value="full").pack(side="left", padx=(14, 0))
         buttons = ttk.Frame(frame)
         buttons.pack(anchor="w", pady=(8, 0))
         ttk.Button(buttons, text="Сохранить на сервер", style="Accent.TButton", command=self._personal_save).pack(side="left")
         ttk.Button(buttons, text="Загрузить с сервера", command=self._personal_restore).pack(side="left", padx=8)
-        ttk.Label(frame, text="Для подключения с другого ПК нужен HTTPS-адрес. Пароль не сохраняется. "
+        ttk.Label(frame, text="Копии хранятся отдельно. Для быстрой копии установите ту же копию SCP на другом ПК. "
                               "Перед переносом закройте игры.", justify="left", wraplength=670).pack(anchor="w", pady=(8, 0))
         ttk.Label(frame, text="ИЛИ АРХИВ ЧЕРЕЗ ЯНДЕКС ДИСК", font=("TkDefaultFont", 9, "bold")).pack(anchor="w", pady=(10, 4))
         actions = ttk.Frame(frame)
@@ -1002,9 +1013,11 @@ class App:
             messagebox.showinfo("Личный сервер", "Сначала войдите на личный сервер.", parent=self.root)
             return
         self._save_settings()
+        mode = self.personal_mode.get()
         def task():
-            personal_sync.save(client, self.layout)
-            self.call(messagebox.showinfo, "Сохранено", "Копия сохранена на личном сервере.")
+            personal_sync.save(client, self.layout, mode)
+            label = "Быстрая копия сохранена" if mode == "quick" else "Полный архив сохранён"
+            self.call(messagebox.showinfo, "Сохранено", f"{label} на личном сервере.")
         self.run_task(task, "Создание и отправка копии на сервер...")
 
     def _personal_restore(self) -> None:
@@ -1013,13 +1026,14 @@ class App:
         if client is None:
             messagebox.showinfo("Личный сервер", "Сначала войдите на личный сервер.", parent=self.root)
             return
-        if not messagebox.askyesno("Загрузка с сервера", "Закройте игры. Данные из копии заменят текущие; прежние папки сохранятся рядом. После загрузки перезапустите лаунчер. Продолжить?", parent=self.root):
+        mode = self.personal_mode.get()
+        if not messagebox.askyesno("Загрузка с сервера", "Закройте игры. Данные из выбранной копии заменят соответствующие текущие; прежние папки сохранятся рядом. После загрузки перезапустите лаунчер. Продолжить?", parent=self.root):
             return
         def finish():
             self.transfer_restored = True
             messagebox.showinfo("Копия загружена", "Данные восстановлены. Перезапустите лаунчер.", parent=self.root)
         def task():
-            personal_sync.restore(client, self.layout)
+            personal_sync.restore(client, self.layout, mode)
             self.call(finish)
         self.run_task(task, "Загрузка копии с личного сервера...")
 

@@ -107,15 +107,51 @@ def install_mod(source: Path, mods_dir: Path) -> Path:
 # Only these data directories are portable. In particular accounts.json and Wine
 # are not included: they contain credentials or machine-specific state.
 PORTABLE_COMPONENTS = ("settings.json", "minecraft/game", "minecraft/versions", "scpcb/instances")
+QUICK_COMPONENTS = ("settings.json", "minecraft/game/saves", "minecraft/game/options.txt",
+                    "minecraft/game/optionsof.txt", "minecraft/game/servers.dat", "minecraft/game/config")
 PORTABLE_MARKER = "techlauncher-transfer.json"
 
 
-def create_transfer(layout, destination: Path) -> None:
+def _quick_component(name: str) -> bool:
+    parts = PurePosixPath(name).parts
+    if PurePosixPath(name).as_posix() != name:
+        return False
+    if name in QUICK_COMPONENTS:
+        return True
+    return (len(parts) >= 4 and parts[:2] == ("scpcb", "instances")
+            and all(part not in ("", ".", "..") and "\\" not in part and ":" not in part for part in parts)
+            and parts[-1] in ("Saves", "options.ini"))
+
+
+def _quick_sources(layout):
+    from . import scpcb
+    root = layout.main_dir.resolve()
+    result = list(QUICK_COMPONENTS)
+    for inst in scpcb.list_instances(layout):
+        parent = inst.exe_path.parent.resolve()
+        instance_dir = inst.dir.resolve()
+        if parent != instance_dir and instance_dir not in parent.parents:
+            raise LauncherError(f"Путь игры выходит за пределы копии SCP:CB: {inst.name}")
+        for item in (parent / "Saves", parent / "options.ini"):
+            try:
+                name = item.relative_to(root).as_posix()
+            except ValueError:
+                raise LauncherError(f"Некорректный путь копии SCP:CB: {inst.name}") from None
+            if not _quick_component(name):
+                raise LauncherError(f"Некорректное имя копии SCP:CB: {inst.name}")
+            result.append(name)
+    return result
+
+
+def create_transfer(layout, destination: Path, mode: str = "full") -> None:
     """Собрать пользовательские данные для переноса между компьютерами."""
     root = layout.main_dir.resolve()
     destination = Path(destination)
     included = []
-    for name in PORTABLE_COMPONENTS:
+    if mode not in ("full", "quick"):
+        raise LauncherError("Неизвестный тип копии")
+    choices = PORTABLE_COMPONENTS if mode == "full" else _quick_sources(layout)
+    for name in choices:
         path = root.joinpath(*name.split("/"))
         if path.is_symlink():
             raise LauncherError(f"Символическая ссылка в данных: {path}")
@@ -133,7 +169,7 @@ def create_transfer(layout, destination: Path) -> None:
     temp = Path(temporary)
     try:
         with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
-            zf.writestr(PORTABLE_MARKER, json.dumps({"format": 1, "components": included}))
+            zf.writestr(PORTABLE_MARKER, json.dumps({"format": 1, "mode": mode, "components": included}))
             for name in included:
                 source = root.joinpath(*name.split("/"))
                 if source.is_file():
@@ -161,10 +197,16 @@ def restore_transfer(layout, source: Path):
             with zipfile.ZipFile(source) as zf:
                 meta = json.loads(zf.read(PORTABLE_MARKER).decode("utf-8"))
                 components = meta.get("components")
+                mode = meta.get("mode", "full")
                 if meta.get("format") != 1 or not isinstance(components, list) or not components:
                     raise LauncherError("Неизвестный формат архива")
-                if len(set(components)) != len(components) or any(c not in PORTABLE_COMPONENTS for c in components):
+                if mode not in ("full", "quick") or not all(isinstance(c, str) for c in components):
+                    raise LauncherError("Некорректный тип копии")
+                if len(set(components)) != len(components) or any(
+                        c not in PORTABLE_COMPONENTS if mode == "full" else not _quick_component(c) for c in components):
                     raise LauncherError("Некорректный список данных в архиве")
+                if any(a != b and b.startswith(a + "/") for a in components for b in components):
+                    raise LauncherError("Пересекающиеся папки в архиве")
                 seen = set()
                 for info in zf.infolist():
                     if info.filename == PORTABLE_MARKER:
@@ -192,13 +234,20 @@ def restore_transfer(layout, source: Path):
                     raise LauncherError("В архиве отсутствуют заявленные данные")
                 for component in components:
                     staged = staging.joinpath(*component.split("/"))
-                    if (component == "settings.json" and not staged.is_file()) or \
-                            (component != "settings.json" and not staged.is_dir()):
+                    is_file = component.endswith((".json", ".txt", ".dat", ".ini"))
+                    if (is_file and not staged.is_file()) or (not is_file and not staged.is_dir()):
                         raise LauncherError("Неверный тип файла или папки в архиве")
         except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as e:
             raise LauncherError(f"Не удалось прочитать архив: {e}") from e
         moved = []
         suffix = datetime.now().strftime("%Y%m%d-%H%M%S")
+        if mode == "quick":
+            for component in components:
+                parts = PurePosixPath(component).parts
+                if parts[:2] == ("scpcb", "instances"):
+                    base = root.joinpath(*parts[:3])
+                    if not (base / "techlauncher-instance.json").is_file() or not root.joinpath(*parts[:-1]).is_dir():
+                        raise LauncherError(f"Сначала установите копию SCP:CB с именем {parts[2]} в том же расположении")
         try:
             for component in components:
                 target = root.joinpath(*component.split("/"))
