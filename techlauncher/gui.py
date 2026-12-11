@@ -90,15 +90,10 @@ class App:
 
         nb = ttk.Notebook(root)
         self.notebook = nb
-        nb.pack(fill="x", expand=False, padx=22, pady=(0, 12))
-        self.catalog_tab = ttk.Frame(nb, padding=(18, 16))
-        self.mc_tab = ttk.Frame(nb, padding=(18, 16))
-        self.scp_tab = ttk.Frame(nb, padding=(18, 16))
+        self.catalog_tab = ttk.Frame(nb, padding=(10, 8))
         self.doc_tab = ttk.Frame(nb, padding=(18, 16))
         self.transfer_tab = ttk.Frame(nb, padding=(18, 16))
         nb.add(self.catalog_tab, text="Каталог")
-        nb.add(self.mc_tab, text="Minecraft")
-        nb.add(self.scp_tab, text="SCP: Containment Breach")
         nb.add(self.doc_tab, text="Проверка ПК")
         nb.add(self.transfer_tab, text="Перенос данных")
         self._build_catalog()
@@ -110,7 +105,8 @@ class App:
             self._style_card(tab)
 
         bottom = ttk.Frame(root, padding=(22, 0, 22, 18))
-        bottom.pack(fill="both", expand=True)
+        bottom.pack(side="bottom", fill="x")
+        nb.pack(side="top", fill="both", expand=True, padx=22, pady=(0, 12))
         log_header = ttk.Frame(bottom)
         log_header.pack(fill="x", pady=(0, 6))
         ttk.Label(log_header, text="ЖУРНАЛ", style="Section.TLabel").pack(side="left")
@@ -120,7 +116,7 @@ class App:
         self.bar.pack(fill="x", pady=(0, 8))
         frame = ttk.Frame(bottom)
         frame.pack(fill="both", expand=True)
-        self.log_text = tk.Text(frame, height=8, wrap="word", state="disabled",
+        self.log_text = tk.Text(frame, height=4, wrap="word", state="disabled",
                                 background="#1a2433", foreground="#d7e1ef",
                                 insertbackground="#ffffff", relief="flat", borderwidth=0,
                                 padx=12, pady=10, font=("TkFixedFont", 10))
@@ -319,23 +315,29 @@ class App:
     def _build_catalog(self) -> None:
         ttk = self.ttk
         frame = self.catalog_tab
-        ttk.Label(frame, text="КАТАЛОГ", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="Выберите игру или приложение.").pack(anchor="w", pady=(2, 8))
         categories = ttk.Notebook(frame)
-        categories.pack(fill="x")
-        games = ttk.Frame(categories, padding=12)
+        categories.pack(fill="both", expand=True)
+        games = ttk.Frame(categories, padding=8)
         apps = ttk.Frame(categories, padding=12)
         categories.add(games, text="Игры")
         categories.add(apps, text="Приложения")
-        for title, description, tab in (
-            ("Minecraft", "Миры, версии и моды", self.mc_tab),
-            ("SCP: Containment Breach", "Оригинальная игра и моды", self.scp_tab),
-        ):
-            row = ttk.Frame(games)
-            row.pack(fill="x", pady=5)
-            ttk.Label(row, text=title, font=("TkDefaultFont", 10, "bold"), width=25).pack(side="left")
-            ttk.Label(row, text=description).pack(side="left", expand=True, anchor="w")
-            ttk.Button(row, text="Открыть", command=lambda target=tab: self.notebook.select(target)).pack(side="right")
+        game_tabs = ttk.Notebook(games)
+        game_tabs.pack(fill="both", expand=True)
+        def game_page(title):
+            outer = ttk.Frame(game_tabs)
+            canvas = self.tk.Canvas(outer, background="#1a2433", highlightthickness=0, borderwidth=0)
+            scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side="right", fill="y")
+            canvas.pack(side="left", fill="both", expand=True)
+            content = ttk.Frame(canvas, padding=(10, 8))
+            item = canvas.create_window((0, 0), window=content, anchor="nw")
+            content.bind("<Configure>", lambda event: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
+            game_tabs.add(outer, text=title)
+            return content
+        self.mc_tab = game_page("Minecraft")
+        self.scp_tab = game_page("SCP: Containment Breach")
         ttk.Label(apps, text="OBS Studio", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
         ttk.Label(apps, text="Запись экрана и трансляции · Flathub · Linux",
                   wraplength=620).pack(anchor="w", pady=(3, 10))

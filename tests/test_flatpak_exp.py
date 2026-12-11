@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,6 +11,26 @@ from techlauncher.paths import Layout
 
 
 class FlatpakExperimentTest(unittest.TestCase):
+    def test_logged_command_emits_output_before_process_exits(self):
+        seen = threading.Event()
+        release = threading.Event()
+        result = []
+        def log(message):
+            if "ready" in message:
+                seen.set()
+                release.wait(5)
+        def execute():
+            result.append(flatpak_exp._run_logged(
+                [sys.executable, "-u", "-c", "import time; print('ready', flush=True); time.sleep(1)"],
+                dict(os.environ), 5, log))
+        thread = threading.Thread(target=execute)
+        thread.start()
+        self.assertTrue(seen.wait(3))
+        self.assertTrue(thread.is_alive())
+        release.set()
+        thread.join(6)
+        self.assertEqual(result, [0])
+
     def test_isolated_environment_keeps_host_unchanged(self):
         with tempfile.TemporaryDirectory() as d:
             layout = Layout(Path(d))

@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import codecs
 import urllib.request
 import uuid
 from dataclasses import dataclass
@@ -245,6 +247,34 @@ def inspect_rpm(path: Path) -> List[Check]:
     return result
 
 
+def _run_logged(cmd, env, timeout, log):
+    process = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    def consume():
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        with process.stdout as stream:
+            while True:
+                data = stream.read1(4096)
+                if not data:
+                    break
+                message = decoder.decode(data).strip()
+                if message:
+                    log(message)
+        rest = decoder.decode(b"", final=True).strip()
+        if rest:
+            log(rest)
+    reader = threading.Thread(target=consume, daemon=True)
+    reader.start()
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        reader.join(timeout=3)
+
+
 def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print, capture=False) -> int:
     if not sys.platform.startswith("linux"):
         raise LauncherError("экспериментальный Flatpak доступен только на Linux")
@@ -266,21 +296,14 @@ def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print, c
         log("Эксперимент: " + " ".join(cmd))
         try:
             if capture:
-                with tempfile.TemporaryFile() as output:
-                    proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=output,
-                                          stderr=subprocess.STDOUT, timeout=3600 if action == "install" else None)
-                    output.seek(0, os.SEEK_END)
-                    length = output.tell()
-                    output.seek(max(0, length - 8000))
-                    details = output.read().decode("utf-8", errors="replace").strip()
-                    if details:
-                        log(details)
+                returncode = _run_logged(cmd, env, 3600 if action == "install" else None, log)
             else:
                 proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, timeout=3600 if action == "install" else None)
+                returncode = proc.returncode
         except (OSError, subprocess.TimeoutExpired) as e:
             raise LauncherError(f"Flatpak не запустился: {e}. Выполните flatpak-exp check") from None
-        if proc.returncode:
+        if returncode:
             reasons = "\n".join(f"[{c.status}] {c.title}: {c.detail}" for c in diagnose(layout, prefix)
                                 if c.status in ("FAIL", "WARN"))
-            raise LauncherError(f"Flatpak завершился с кодом {proc.returncode}; вывод команды выше.\n" + reasons)
+            raise LauncherError(f"Flatpak завершился с кодом {returncode}; вывод команды выше.\n" + reasons)
     return 0
