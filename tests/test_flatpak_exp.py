@@ -72,3 +72,16 @@ class FlatpakExperimentTest(unittest.TestCase):
                 command = call.args[0]
                 self.assertNotIn("-i", command)
                 self.assertNotIn("--install", command)
+
+    def test_prepare_rejects_untrusted_signature_without_extracting(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(flatpak_exp.platform, "machine", return_value="x86_64"), \
+                mock.patch.object(flatpak_exp.shutil, "which", return_value="/usr/bin/tool"), \
+                mock.patch.object(flatpak_exp.urllib.request, "urlopen") as download, \
+                mock.patch.object(flatpak_exp, "_run", return_value=(0, "Header V4 RSA Signature: NOKEY")), \
+                mock.patch.object(flatpak_exp.subprocess, "run") as run:
+            download.return_value.__enter__.return_value.read.side_effect = [b"rpm", b""]
+            with self.assertRaisesRegex(LauncherError, "подписи"):
+                flatpak_exp.prepare_redos(Layout(Path(d)), log=lambda s: None)
+            run.assert_not_called()
+            self.assertFalse((flatpak_exp.workspace(Layout(Path(d))) / "redos-prefix").exists())

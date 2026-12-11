@@ -47,18 +47,35 @@ OSTree и `xdg-dbus-proxy` не найдены, D-Bus и DISPLAY не задан
 и запуск настоящей OBS в этой среде не проверены. Эти результаты не являются
 диагностикой компьютера с РЕД ОС.
 
+На компьютере техникума проверены user namespaces, Bubblewrap, сеансовый
+D-Bus и доступность Flathub. Flatpak и OSTree отсутствуют. На зеркале
+https://mirror.yandex.ru/redos/8.0/x86_64/ найдены RPM для РЕД ОС 8.
+Экспериментальная команда скачивает flatpak, flatpak-libs и ostree-libs,
+проверяет подписи через доверенные ключи RPM и извлекает файлы в отдельную
+папку лаунчера. Нужны команды rpm, rpm2cpio и cpio. Системная база RPM и
+файлы системы не изменяются. Если подпись не доверена, команда остановится.
+Зависимости и встроенные абсолютные пути ещё могут помешать работе.
+
 На компьютере техникума запустите:
 
 ```sh
-python3 start.py flatpak-exp check
+python3 -m techlauncher flatpak-exp prepare-redos
+python3 -m techlauncher flatpak-exp check
 ```
 
-При наличии проверенной локальной сборки укажите её префикс:
+При успешной проверке локальный префикс выбирается автоматически:
 
 ```sh
-python3 start.py flatpak-exp --prefix /путь/к/сборке check
-python3 start.py flatpak-exp --prefix /путь/к/сборке install
-python3 start.py flatpak-exp --prefix /путь/к/сборке run
+python3 -m techlauncher flatpak-exp install
+python3 -m techlauncher flatpak-exp run
+```
+
+Для другой локальной сборки укажите её префикс:
+
+```sh
+python3 -m techlauncher flatpak-exp --prefix /путь/к/сборке check
+python3 -m techlauncher flatpak-exp --prefix /путь/к/сборке install
+python3 -m techlauncher flatpak-exp --prefix /путь/к/сборке run
 ```
 
 `install` загружает OBS и runtime из официального Flathub в отдельный каталог

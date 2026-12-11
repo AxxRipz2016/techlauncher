@@ -1,8 +1,8 @@
 """Экспериментальный Flatpak: проверки и отдельная пользовательская установка.
 
-Ничего не устанавливает в систему и не меняет параметры ядра. Не скачивает
-исполняемый Flatpak: требуется существующий бинарник или отдельно собранный
-пользователем префикс. Приложения ставятся только в отдельный FLATPAK_USER_DIR.
+Ничего не устанавливает в систему и не меняет параметры ядра. Экспериментально
+извлекает проверенные RPM в отдельный префикс или использует готовую сборку.
+Приложения ставятся только в отдельный FLATPAK_USER_DIR.
 """
 
 from __future__ import annotations
@@ -10,9 +10,12 @@ from __future__ import annotations
 import ctypes.util
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -22,6 +25,11 @@ from .paths import Layout
 
 OBS_ID = "com.obsproject.Studio"
 FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+REDOS_RPMS = (
+    "https://mirror.yandex.ru/redos/8.0/x86_64/updates/flatpak-1.18.4-1.red80.x86_64.rpm",
+    "https://mirror.yandex.ru/redos/8.0/x86_64/updates/flatpak-libs-1.18.4-1.red80.x86_64.rpm",
+    "https://mirror.yandex.ru/redos/8.0/x86_64/os/ostree-libs-2022.6-2.red80.x86_64.rpm",
+)
 
 
 @dataclass
@@ -33,6 +41,59 @@ class Check:
 
 def workspace(layout: Layout) -> Path:
     return layout.main_dir / "experimental" / "flatpak"
+
+
+def prepare_redos(layout: Layout, log=print) -> Path:
+    """Download trusted RED OS RPMs and extract them into an isolated prefix."""
+    if not sys.platform.startswith("linux") or platform.machine() != "x86_64":
+        raise LauncherError("Подготовка RPM доступна только на Linux x86_64 (РЕД ОС 8)")
+    missing = [name for name in ("rpm", "rpm2cpio", "cpio") if not shutil.which(name)]
+    if missing:
+        raise LauncherError("Для подготовки нужны команды: " + ", ".join(missing) + ". Без них распаковка недоступна.")
+    root = workspace(layout)
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / "redos-prefix"
+    if target.exists():
+        raise LauncherError(f"Папка уже существует: {target}. Она не будет перезаписана.")
+    try:
+        with tempfile.TemporaryDirectory(prefix="prepare-", dir=str(root)) as tmp:
+            temp = Path(tmp)
+            prefix = temp / "prefix"
+            prefix.mkdir()
+            for url in REDOS_RPMS:
+                path = temp / url.rsplit("/", 1)[-1]
+                log("Загрузка: " + url)
+                with urllib.request.urlopen(url, timeout=60) as response, path.open("wb") as out:
+                    shutil.copyfileobj(response, out)
+                code, verification = _run(["rpm", "-Kv", str(path)], timeout=60)
+                log(verification)
+                if code != 0 or re.search(r"NOKEY|NOT OK|NOTTRUSTED|BAD", verification, re.I) or not re.search(r"signature[^\n]*:\s*OK\b", verification, re.I):
+                    raise LauncherError("RPM не прошёл проверку доверенной цифровой подписи. "
+                                        "Проверьте установленные ключи РЕД ОС; пакет не распакован.\n" + verification)
+                log("Извлечение: " + path.name)
+                with tempfile.TemporaryFile() as archive:
+                    unpack = subprocess.run(["rpm2cpio", str(path)], stdout=archive, stderr=subprocess.PIPE, timeout=120)
+                    if unpack.returncode:
+                        raise LauncherError("rpm2cpio: " + unpack.stderr.decode(errors="replace"))
+                    archive.seek(0)
+                    listing = subprocess.run(["cpio", "-it"], stdin=archive, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+                    if listing.returncode:
+                        raise LauncherError("Не удалось прочитать содержимое RPM: " + listing.stderr.decode(errors="replace"))
+                    for entry in listing.stdout.decode(errors="replace").splitlines():
+                        if entry.startswith("/") or ".." in Path(entry).parts:
+                            raise LauncherError("Небезопасный путь в RPM: " + entry)
+                    archive.seek(0)
+                    extracted = subprocess.run(["cpio", "-id", "--no-absolute-filenames", "--no-preserve-owner"],
+                                               stdin=archive, cwd=str(prefix), stdout=subprocess.PIPE,
+                                               stderr=subprocess.PIPE, timeout=120)
+                    if extracted.returncode:
+                        raise LauncherError("Ошибка извлечения RPM: " + extracted.stderr.decode(errors="replace"))
+            prefix.rename(target)
+    except LauncherError:
+        raise
+    except (OSError, subprocess.SubprocessError) as e:
+        raise LauncherError(f"Не удалось подготовить Flatpak: {e}") from None
+    return target
 
 
 def environment(layout: Layout, prefix: Optional[Path] = None) -> dict:

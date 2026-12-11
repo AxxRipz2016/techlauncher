@@ -343,6 +343,17 @@ def cmd_scp(args, layout: Layout) -> int:
 
 def cmd_flatpak_exp(args, layout: Layout) -> int:
     prefix = Path(args.prefix).expanduser().resolve() if args.prefix else None
+    if args.flatpak_exp_cmd == "prepare-redos":
+        prefix = flatpak_exp.prepare_redos(layout, log=info)
+        print(f"Пакеты извлечены в {prefix}. Проверка запуска:")
+        checks = flatpak_exp.diagnose(layout, prefix)
+        for check in checks:
+            print(f"[{check.status}] {check.title}: {check.detail}")
+        return 1 if any(c.status == "FAIL" for c in checks) else 0
+    if prefix is None:
+        local = flatpak_exp.workspace(layout) / "redos-prefix"
+        if local.is_dir():
+            prefix = local
     if args.flatpak_exp_cmd in ("check", "inspect-rpm"):
         checks = (flatpak_exp.inspect_rpm(Path(args.rpm_file)) if args.flatpak_exp_cmd == "inspect-rpm"
                   else flatpak_exp.diagnose(layout, prefix))
@@ -389,6 +400,7 @@ def build_parser() -> argparse.ArgumentParser:
     fp_actions = fp.add_subparsers(dest="flatpak_exp_cmd", metavar="ДЕЙСТВИЕ")
     fp_actions.required = True
     for action, help_text in (("check", "диагностика совместимости"),
+                              ("prepare-redos", "подготовить Flatpak из подписанных RPM РЕД ОС 8"),
                               ("install", "установить OBS в отдельное пользовательское хранилище"),
                               ("run", "запустить установленную OBS")):
         s = fp_actions.add_parser(action, help=help_text)
