@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import hashlib
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -18,7 +19,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import LauncherError, __version__, backups, doctor, flatpak_exp, hiddify_app, moddb, personal_sync, scpcb, video_watch, wine
+from . import LauncherError, __version__, backups, doctor, flatpak_exp, flathub_catalog, hiddify_app, moddb, personal_sync, scpcb, video_watch, wine
 from .catalog_ui import Cards
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
@@ -112,7 +113,8 @@ class App:
         ttk.Label(log_header, text="ЖУРНАЛ", style="Section.TLabel").pack(side="left")
         self.status = tk.StringVar(value="Готово")
         ttk.Label(log_header, textvariable=self.status, style="Status.TLabel").pack(side="right")
-        self.bar = ttk.Progressbar(bottom, mode="determinate", maximum=1000)
+        self.progress_value = tk.DoubleVar(value=0)
+        self.bar = ttk.Progressbar(bottom, mode="determinate", maximum=1000, variable=self.progress_value)
         self.bar.pack(fill="x", pady=(0, 8))
         frame = ttk.Frame(bottom)
         frame.pack(fill="both", expand=True)
@@ -243,10 +245,18 @@ class App:
                     frac = done / total if total else files / max(total_files, 1)
                     self.bar["value"] = int(frac * 1000)
                     self.status.set(f"{stage}: {_fmt(done)} из {_fmt(total)}, файлов {files}/{total_files}")
+                elif kind == "flatpak_progress":
+                    if self.bar["mode"] == "indeterminate":
+                        self.bar.stop()
+                        self.bar.configure(mode="determinate")
+                    self.bar["value"] = item[1] * 10
+                    self.status.set(f"Установка: {item[1]}% (текущий этап)")
                 elif kind == "call":
                     item[1](*item[2])
                 elif kind == "done":
                     self.busy = False
+                    self.bar.stop()
+                    self.bar.configure(mode="determinate")
                     self.bar["value"] = 0
                     if item[1]:
                         self.status.set("Ошибка")
@@ -365,9 +375,44 @@ class App:
                     image.transparency_set(x, y, True)
         return image
 
+    def _load_catalog_card_icon(self, button, url):
+        def worker():
+            try:
+                import base64
+                from urllib.parse import urlparse
+                from urllib.request import Request, urlopen
+                allowed = {"dl.flathub.org", "minecraft.wiki", "raw.githubusercontent.com"}
+                if urlparse(url).scheme != "https" or urlparse(url).hostname not in allowed:
+                    return
+                with urlopen(Request(url, headers={"User-Agent": "TechLauncher/1"}), timeout=12) as response:
+                    if urlparse(response.geturl()).hostname != urlparse(url).hostname:
+                        return
+                    data = response.read(1024 * 1024 + 1)
+                if len(data) > 1024 * 1024:
+                    return
+                def display():
+                    try:
+                        if not button.winfo_exists():
+                            return
+                        photo = self.tk.PhotoImage(data=base64.b64encode(data))
+                        factor = max(1, (max(photo.width(), photo.height()) + 39) // 40)
+                        photo = photo.subsample(factor, factor)
+                        button.configure(image=photo)
+                        button.image = photo
+                    except self.tk.TclError:
+                        pass
+                self.call(display)
+            except Exception:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
     def _build_catalog(self) -> None:
         ttk = self.ttk
         frame = self.catalog_tab
+        browse = ttk.Frame(frame)
+        browse.pack(fill="x", pady=(0, 5))
+        ttk.Button(browse, text="Открыть каталог Flathub", command=self._flathub_catalog).pack(side="right")
+        ttk.Label(browse, text="Игры и приложения", font=("TkDefaultFont", 10, "bold")).pack(side="left")
         categories = ttk.Notebook(frame)
         categories.pack(fill="both", expand=True)
         games = ttk.Frame(categories, padding=8)
@@ -392,6 +437,10 @@ class App:
                                 command=lambda number=index: select_game(number))
             button.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 4, 4 if index == 0 else 0))
             game_buttons.append(button)
+            self._load_catalog_card_icon(button, (
+                "https://minecraft.wiki/images/Grass_Block_JE7_BE6.png",
+                "https://raw.githubusercontent.com/Regalis11/scpcb/master/GFX/map/Logo_of_the_SCP_Foundation.png",
+            )[index])
         def game_page(title):
             outer = ttk.Frame(game_tabs)
             canvas = self.tk.Canvas(outer, background="#1a2433", highlightthickness=0, borderwidth=0)
@@ -431,6 +480,9 @@ class App:
                                 command=lambda number=index: select_app(number))
             button.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0 if index == 2 else 4))
             app_buttons.append(button)
+            if title in ("OBS Studio", "Telegram"):
+                app_id = flatpak_exp.OBS_ID if title == "OBS Studio" else flatpak_exp.TELEGRAM_ID
+                self._load_catalog_card_icon(button, "https://dl.flathub.org/media/icons/128x128/" + app_id + ".png")
             page = ttk.Frame(app_tabs, padding=10)
             app_tabs.add(page, text=title)
             ttk.Label(page, text=title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
@@ -454,6 +506,86 @@ class App:
                           wraplength=620).pack(anchor="w", pady=(8, 0))
         select_app(0)
 
+    def _flathub_catalog(self) -> None:
+        tk, ttk = self.tk, self.ttk
+        win = tk.Toplevel(self.root)
+        win.title("Каталог Flathub — TechLauncher")
+        win.geometry("850x650")
+        win.minsize(660, 480)
+        win.configure(background="#111722")
+        outer = ttk.Frame(win, padding=16)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="КАТАЛОГ FLATHUB", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(outer, text="Ищите игры и программы, открывайте карточку для установки.").pack(anchor="w", pady=(2, 8))
+        install_status = ttk.Frame(outer)
+        install_status.pack(fill="x", pady=(0, 7))
+        ttk.Label(install_status, textvariable=self.status).pack(side="left", padx=(0, 10))
+        ttk.Progressbar(install_status, maximum=1000, variable=self.progress_value).pack(side="left", fill="x", expand=True)
+        controls = ttk.Frame(outer)
+        controls.pack(fill="x")
+        query = tk.StringVar()
+        entry = ttk.Entry(controls, textvariable=query)
+        entry.pack(side="left", fill="x", expand=True)
+        info = tk.StringVar(value="Загрузка каталога...")
+        page = {"number": 1, "total": 1, "query": "", "generation": 0}
+        pagination = ttk.Frame(outer)
+        pagination.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Label(pagination, textvariable=info).pack(side="left", fill="x", expand=True)
+        cards = Cards(outer, self, lambda item: self._flathub_details(item, win))
+        def load(number, term):
+            page["generation"] += 1
+            generation = page["generation"]
+            info.set("Загрузка каталога...")
+            def finish(result=None, error=None):
+                if not win.winfo_exists() or generation != page["generation"]:
+                    return
+                if error:
+                    info.set("Ошибка: " + error)
+                    return
+                page.update(number=result["page"], total=max(1, result["pages"]), query=term)
+                cards.show(result["items"])
+                info.set(f"Страница {page['number']} из {page['total']}" if result["items"] else "Ничего не найдено")
+                cards.canvas.yview_moveto(0)
+            def worker():
+                try:
+                    self.call(finish, flathub_catalog.search(term, number), None)
+                except Exception as e:
+                    self.call(finish, None, str(e))
+            threading.Thread(target=worker, daemon=True).start()
+        def search():
+            load(1, query.get().strip())
+        ttk.Button(controls, text="Найти", command=search).pack(side="left", padx=(8, 0))
+        entry.bind("<Return>", lambda event: search())
+        ttk.Button(pagination, text="←", command=lambda: load(max(1, page["number"] - 1), page["query"])).pack(side="left", padx=4)
+        ttk.Button(pagination, text="→", command=lambda: load(min(page["total"], page["number"] + 1), page["query"])).pack(side="left")
+        load(1, "")
+
+    def _flathub_details(self, item, parent) -> None:
+        win = self.tk.Toplevel(parent)
+        win.title(item["title"] + " — Flathub")
+        win.geometry("600x420")
+        outer = self.ttk.Frame(win, padding=18)
+        outer.pack(fill="both", expand=True)
+        self.ttk.Label(outer, text=item["title"], font=("TkDefaultFont", 15, "bold"), wraplength=540).pack(anchor="w")
+        label = "Разработчик: " + item["author"]
+        label += " · проверен Flathub" if item["verified"] else " · не подтверждён Flathub"
+        self.ttk.Label(outer, text=label, wraplength=540).pack(anchor="w", pady=(4, 8))
+        self.ttk.Label(outer, text=item["summary"], wraplength=540).pack(anchor="w")
+        text = self.tk.Text(outer, height=8, wrap="word", background="#1a2433", foreground="#edf3fc", relief="flat")
+        text.pack(fill="both", expand=True, pady=10)
+        text.insert("1.0", item["description"] or "Описание отсутствует.")
+        text.configure(state="disabled")
+        actions = self.ttk.Frame(outer)
+        actions.pack(fill="x")
+        self.ttk.Button(actions, text="Установить", style="Accent.TButton",
+                        command=lambda: self._app_install(item["id"], item["title"])).pack(side="left")
+        self.ttk.Button(actions, text="Запустить", command=lambda: self._app_run(item["id"], item["title"])).pack(side="left", padx=8)
+        status = self.ttk.Frame(outer)
+        status.pack(fill="x", pady=(8, 0))
+        self.ttk.Label(status, textvariable=self.status).pack(side="left", padx=(0, 10))
+        self.ttk.Progressbar(status, maximum=1000, variable=self.progress_value).pack(side="left", fill="x", expand=True)
+        self.ttk.Label(outer, text="Подробности установки — в журнале главного окна.").pack(anchor="w", pady=(4, 0))
+
     def _obs_prefix(self):
         local = flatpak_exp.workspace(self.layout) / "redos-prefix"
         return local if local.is_dir() else None
@@ -462,6 +594,14 @@ class App:
         self._app_install(flatpak_exp.OBS_ID, "OBS Studio")
 
     def _app_install(self, app_id, title) -> None:
+        if self.busy:
+            self.log("Подождите, предыдущее действие ещё выполняется")
+            return
+        def installation_log(message):
+            self.log(message)
+            matches = re.findall(r"(?<!\d)(\d{1,3})\s*%", message)
+            if matches and int(matches[-1]) <= 100:
+                self.queue.put(("flatpak_progress", int(matches[-1])))
         def task():
             if not sys.platform.startswith("linux"):
                 raise LauncherError("Установка из каталога доступна только на Linux")
@@ -471,10 +611,12 @@ class App:
                 if "redos" not in os_release and "red os" not in os_release:
                     raise LauncherError("Flatpak не найден. Автоматическая подготовка доступна только для РЕД ОС 8.")
                 self.log("Подготовка Flatpak для РЕД ОС: проверяю и распаковываю пакеты")
-                prefix = flatpak_exp.prepare_redos(self.layout, log=self.log)
-            flatpak_exp.app(self.layout, app_id, "install", prefix, log=self.log, capture=True)
+                prefix = flatpak_exp.prepare_redos(self.layout, log=installation_log)
+            flatpak_exp.app(self.layout, app_id, "install", prefix, log=installation_log, capture=True)
             from tkinter import messagebox
             self.call(messagebox.showinfo, title, title + " установлено.")
+        self.bar.configure(mode="indeterminate")
+        self.bar.start(12)
         self.run_task(task, "Установка " + title + "...")
 
     def _obs_run(self) -> None:

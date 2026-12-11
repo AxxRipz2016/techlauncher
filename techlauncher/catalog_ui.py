@@ -56,10 +56,12 @@ class Cards:
     def _load(self, url, label, generation):
         try:
             parsed = urlparse(url)
-            if parsed.scheme != "https" or parsed.hostname not in ("cdn.modrinth.com", "media.moddb.com"):
+            if parsed.scheme != "https" or parsed.hostname not in ("cdn.modrinth.com", "media.moddb.com", "dl.flathub.org"):
                 return
             req = Request(url, headers={"User-Agent": "TechLauncher/0.1 (https://github.com/AxxRipz2016/techlauncher)"})
             with urlopen(req, timeout=12) as response:
+                if urlparse(response.geturl()).hostname not in ("cdn.modrinth.com", "media.moddb.com", "dl.flathub.org"):
+                    return
                 data = response.read(2 * 1024 * 1024 + 1)
             if len(data) > 2 * 1024 * 1024:
                 return

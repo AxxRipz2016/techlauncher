@@ -278,8 +278,9 @@ def _run_logged(cmd, env, timeout, log):
 
 def app(layout: Layout, app_id: str, action: str, prefix: Optional[Path] = None, log=print, capture=False,
         telegram_proxy_port: Optional[int] = None) -> int:
-    if app_id not in (OBS_ID, TELEGRAM_ID):
-        raise LauncherError("Приложение отсутствует в каталоге")
+    from .flathub_catalog import valid_id
+    if not valid_id(app_id):
+        raise LauncherError("Некорректный идентификатор приложения Flathub")
     if not sys.platform.startswith("linux"):
         raise LauncherError("экспериментальный Flatpak доступен только на Linux")
     binary = find_binary(prefix)
@@ -291,7 +292,7 @@ def app(layout: Layout, app_id: str, action: str, prefix: Optional[Path] = None,
     _prepare(layout)
     commands = {
         "install": [[binary, "remote-add", "--user", "--if-not-exists", "flathub", FLATHUB],
-                    [binary, "install", "--user", "--noninteractive", "flathub", app_id]],
+                    [binary, "install", "--user", "--app", "--noninteractive", "flathub", app_id]],
         "run": [[binary, "run", "--user", app_id]],
     }
     if telegram_proxy_port is not None:
