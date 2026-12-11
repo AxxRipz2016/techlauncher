@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 import queue
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import LauncherError, __version__, backups, doctor, moddb, personal_sync, scpcb, wine
+from . import LauncherError, __version__, backups, doctor, moddb, personal_sync, scpcb, video_watch, wine
 from .catalog_ui import Cards
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
@@ -69,6 +70,7 @@ class App:
         self.cancel_login = False
         self.transfer_restored = False
         self.personal_client = None
+        self.video_stop = None
         self.scp_diagnostic = deque(maxlen=150)
         self.scp_diagnostic_lock = threading.Lock()
         self.diagnostic_report = ""
@@ -951,6 +953,14 @@ class App:
         ttk.Button(buttons, text="Загрузить с сервера", command=self._personal_restore).pack(side="left", padx=8)
         ttk.Label(frame, text="Копии хранятся отдельно. Для быстрой копии установите ту же копию SCP на другом ПК. "
                               "Перед переносом закройте игры.", justify="left", wraplength=670).pack(anchor="w", pady=(8, 0))
+        videos = ttk.Frame(frame)
+        videos.pack(anchor="w", pady=(8, 0))
+        ttk.Button(videos, text="Папка записей OBS", command=self._video_choose_folder).pack(side="left")
+        ttk.Button(videos, text="Видео на сервере", command=self._videos_list).pack(side="left", padx=8)
+        self.video_folder = self.tk.StringVar(value=self.settings.get("video_folder", ""))
+        ttk.Label(frame, textvariable=self.video_folder, wraplength=670).pack(anchor="w")
+        ttk.Label(frame, text="После входа законченные видео из папки отправляются автоматически, пока открыт лаунчер.",
+                  wraplength=670).pack(anchor="w")
         ttk.Label(frame, text="ИЛИ АРХИВ ЧЕРЕЗ ЯНДЕКС ДИСК", font=("TkDefaultFont", 9, "bold")).pack(anchor="w", pady=(10, 4))
         actions = ttk.Frame(frame)
         actions.pack(anchor="w")
@@ -991,12 +1001,16 @@ class App:
             self.settings.set("personal_server_url", url)
             self.settings.save()
             self.personal_status.set("Подключено к личному серверу")
+            self._video_start()
         def task():
             client.login(username, password)
             self.call(finish)
         self.run_task(task, "Вход на личный сервер...")
 
     def _personal_logout(self) -> None:
+        if self.video_stop is not None:
+            self.video_stop.set()
+            self.video_stop = None
         client = self.personal_client
         self.personal_client = None
         self.personal_status.set("Не подключено")
@@ -1005,6 +1019,63 @@ class App:
                 client.logout()
                 self.log("Сессия личного сервера закрыта")
             self.run_task(task, "Выход с личного сервера...")
+
+    def _video_choose_folder(self) -> None:
+        from tkinter import filedialog
+        folder = filedialog.askdirectory(parent=self.root, title="Выберите папку записи OBS")
+        if not folder:
+            return
+        self.video_folder.set(folder)
+        self.settings.set("video_folder", folder)
+        self.settings.save()
+        self._video_start()
+
+    def _video_start(self) -> None:
+        if self.video_stop is not None:
+            self.video_stop.set()
+            self.video_stop = None
+        folder = self.video_folder.get()
+        if not folder or self.personal_client is None:
+            return
+        if not sys.platform.startswith("linux"):
+            self.log("Автоотправка видео пока доступна только на Linux")
+            return
+        stop = threading.Event()
+        self.video_stop = stop
+        server_id = hashlib.sha256(self.personal_url.get().strip().encode("utf-8")).hexdigest()[:16]
+        state = self.layout.main_dir / ("personal-video-uploads-" + server_id + ".json")
+        threading.Thread(target=video_watch.watch, args=(folder, self.personal_client, stop, self.log, state), daemon=True).start()
+
+    def _videos_list(self) -> None:
+        from tkinter import messagebox, filedialog
+        client = self.personal_client
+        if client is None:
+            messagebox.showinfo("Видео", "Сначала войдите на личный сервер.", parent=self.root)
+            return
+        def display(items):
+            window = self.tk.Toplevel(self.root)
+            window.title("Видео на личном сервере")
+            window.geometry("600x350")
+            listing = self.tk.Listbox(window)
+            listing.pack(fill="both", expand=True, padx=10, pady=10)
+            for item in items:
+                listing.insert("end", f"{item['name']} — {_fmt(item['size'])}")
+            def download():
+                selected = listing.curselection()
+                if not selected:
+                    return
+                item = items[selected[0]]
+                path = filedialog.asksaveasfilename(parent=window, title="Сохранить видео", initialfile=item["name"])
+                if not path:
+                    return
+                def task():
+                    client.download_video(item, Path(path))
+                    self.call(messagebox.showinfo, "Видео", "Видео скачано.")
+                self.run_task(task, "Скачивание видео...")
+            self.ttk.Button(window, text="Скачать", command=download).pack(pady=(0, 10))
+        def task():
+            self.call(display, client.list_videos())
+        self.run_task(task, "Получение списка видео...")
 
     def _personal_save(self) -> None:
         from tkinter import messagebox

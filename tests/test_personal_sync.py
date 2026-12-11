@@ -1,11 +1,12 @@
 import json
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from techlauncher import LauncherError, personal_server, personal_sync
+from techlauncher import LauncherError, personal_server, personal_sync, video_watch
 from techlauncher.paths import Layout
 
 
@@ -41,6 +42,55 @@ class PersonalSyncTest(unittest.TestCase):
         client.logout()
         with self.assertRaises(LauncherError):
             personal_sync.restore(client, dst)
+
+    def test_video_upload_list_and_download(self):
+        client = personal_sync.Client(self.url)
+        client.login("owner", "long password 123")
+        source = self.root / "запись OBS.mkv"
+        source.write_bytes(b"video content")
+        uploaded = client.upload_video(source)
+        self.assertEqual(client.list_videos()[0]["name"], source.name)
+        destination = self.root / "download.mkv"
+        client.download_video(uploaded, destination)
+        self.assertEqual(destination.read_bytes(), source.read_bytes())
+        client.logout()
+        with self.assertRaises(LauncherError):
+            client.list_videos()
+
+    def test_video_download_rejects_bad_hash_without_overwriting(self):
+        client = personal_sync.Client(self.url)
+        client.login("owner", "long password 123")
+        source = self.root / "source.mkv"
+        source.write_bytes(b"video")
+        item = client.upload_video(source)
+        destination = self.root / "existing.mkv"
+        destination.write_bytes(b"existing")
+        item["sha256"] = "0" * 64
+        with self.assertRaises(LauncherError):
+            client.download_video(item, destination)
+        self.assertEqual(destination.read_bytes(), b"existing")
+
+    def test_video_watcher_does_not_repeat_confirmed_upload(self):
+        client = personal_sync.Client(self.url)
+        client.login("owner", "long password 123")
+        directory = self.root / "recordings"
+        directory.mkdir()
+        video = directory / "recording.mkv"
+        video.write_bytes(b"video")
+        os.utime(video, (1, 1))
+        state = self.root / "uploads.json"
+        stop = threading.Event()
+        with mock.patch.object(video_watch, "open_by_user", return_value=False):
+            thread = threading.Thread(target=video_watch.watch, args=(directory, client, stop, lambda s: None, state, 0.02))
+            thread.start()
+            for _ in range(100):
+                if state.exists():
+                    break
+                threading.Event().wait(0.02)
+            stop.set()
+            thread.join(5)
+        self.assertTrue(state.exists())
+        self.assertEqual(len(client.list_videos()), 1)
 
     def test_rejects_bad_password_and_second_account(self):
         client = personal_sync.Client(self.url)

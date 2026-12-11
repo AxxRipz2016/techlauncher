@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import base64
 import http.client
 import json
 import os
@@ -37,7 +38,7 @@ class Client:
 
     def _response(self, response):
         try:
-            data = json.loads(response.read(16384).decode("utf-8"))
+            data = json.loads(response.read(1024 * 1024).decode("utf-8"))
         except (ValueError, UnicodeError):
             raise LauncherError(f"Сервер вернул некорректный ответ (HTTP {response.status})") from None
         if response.status >= 400:
@@ -75,6 +76,89 @@ class Client:
             raise LauncherError(f"Не удалось отключить сессию сервера: {e}") from None
         finally:
             self.token = None
+            conn.close()
+
+    def list_videos(self):
+        conn = self._connection()
+        try:
+            conn.request("GET", self.base_path + "/v1/videos", headers=self._headers())
+            return self._response(conn.getresponse()).get("videos", [])
+        except (OSError, http.client.HTTPException) as e:
+            raise LauncherError(f"Не удалось получить список видео: {e}") from None
+        finally:
+            conn.close()
+
+    def upload_video(self, path: Path):
+        headers = self._headers()
+        before = path.stat()
+        if not 0 < before.st_size <= 20 * 1024**3:
+            raise LauncherError("Размер видео должен быть от 1 байта до 20 ГБ")
+        digest = hashlib.sha256()
+        with path.open("rb") as src:
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(block)
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise LauncherError("Запись ещё меняется: видео будет отправлено позже")
+        headers.update({"Content-Length": str(before.st_size), "X-Content-SHA256": digest.hexdigest(),
+                        "X-Video-Name": base64.b64encode(path.name.encode("utf-8")).decode("ascii")})
+        conn = self._connection()
+        try:
+            conn.putrequest("PUT", self.base_path + "/v1/videos")
+            for key, value in headers.items():
+                conn.putheader(key, value)
+            conn.endheaders()
+            with path.open("rb") as src:
+                remaining = before.st_size
+                while remaining:
+                    block = src.read(min(1024 * 1024, remaining))
+                    if not block:
+                        raise LauncherError("Файл видео изменился во время отправки")
+                    conn.send(block)
+                    remaining -= len(block)
+            result = self._response(conn.getresponse())
+            if result.get("sha256") != digest.hexdigest():
+                raise LauncherError("Сервер не подтвердил контрольную сумму видео")
+            return result
+        except (OSError, http.client.HTTPException) as e:
+            raise LauncherError(f"Не удалось отправить видео: {e}") from None
+        finally:
+            conn.close()
+
+    def download_video(self, item: dict, destination: Path):
+        import re
+        video_id = item.get("id", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", video_id):
+            raise LauncherError("Некорректный идентификатор видео")
+        conn = self._connection()
+        temp = None
+        try:
+            conn.request("GET", self.base_path + "/v1/videos/" + video_id, headers=self._headers())
+            response = conn.getresponse()
+            if response.status >= 400:
+                self._response(response)
+            if int(response.getheader("Content-Length") or 0) != item["size"]:
+                raise LauncherError("Размер видео не совпадает")
+            fd, name = tempfile.mkstemp(prefix=".techlauncher-video-", dir=str(destination.parent))
+            temp = Path(name)
+            digest = hashlib.sha256()
+            remaining = item["size"]
+            with os.fdopen(fd, "wb") as out:
+                while remaining:
+                    chunk = response.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise LauncherError("Загрузка видео прервалась")
+                    out.write(chunk)
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+            if digest.hexdigest() != item["sha256"]:
+                raise LauncherError("Контрольная сумма видео не совпала")
+            os.replace(str(temp), str(destination))
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            raise LauncherError(f"Не удалось скачать видео: {e}") from None
+        finally:
+            if temp is not None and temp.exists():
+                temp.unlink()
             conn.close()
 
     def upload(self, path: Path, mode: str = "full"):

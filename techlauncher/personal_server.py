@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import getpass
+import base64
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import re
+import shutil
 import tempfile
 import threading
 import time
@@ -20,6 +23,7 @@ from .backups import PORTABLE_MARKER
 
 MAX_ARCHIVE = 5 * 1024**3
 MAX_JSON = 4096
+MAX_VIDEO = 20 * 1024**3
 BACKUP_FILES = {"/v1/backup": ("backup.zip", "backup.previous.zip"),
                 "/v1/backup/quick": ("backup.quick.zip", "backup.quick.previous.zip")}
 
@@ -136,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, {"token": token, "expires_in": 3600})
 
     def do_PUT(self):
+        if self.path == "/v1/videos":
+            return self._put_video()
         if self.path not in BACKUP_FILES:
             return self._json(404, {"error": "Не найдено"})
         if not self._authorized():
@@ -194,6 +200,8 @@ class Handler(BaseHTTPRequestHandler):
             self.server.transfer.release()
 
     def do_GET(self):
+        if self.path == "/v1/videos" or self.path.startswith("/v1/videos/"):
+            return self._get_video()
         if self.path not in BACKUP_FILES:
             return self._json(404, {"error": "Не найдено"})
         if not self._authorized():
@@ -213,6 +221,81 @@ class Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+
+    def _put_video(self):
+        if not self._authorized():
+            return self._json(401, {"error": "Войдите заново"})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            expected = self.headers.get("X-Content-SHA256", "")
+            name = base64.b64decode(self.headers.get("X-Video-Name", ""), validate=True).decode("utf-8")
+            if not 0 < size <= MAX_VIDEO or not re.fullmatch(r"[0-9a-f]{64}", expected):
+                raise ValueError("размер или хеш")
+            if not name or len(name) > 240 or any(c in name for c in "/\\\x00\r\n"):
+                raise ValueError("имя")
+        except (ValueError, UnicodeError):
+            return self._json(400, {"error": "Некорректные данные видео"})
+        directory = self.server.directory / "videos"
+        directory.mkdir(parents=True, exist_ok=True)
+        temp = None
+        try:
+            fd, filename = tempfile.mkstemp(prefix=".incoming-", dir=str(directory))
+            temp = Path(filename)
+            digest = hashlib.sha256()
+            remaining = size
+            with os.fdopen(fd, "wb") as out:
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("передача прервана")
+                    out.write(chunk)
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+            if not hmac.compare_digest(digest.hexdigest(), expected):
+                raise ValueError("контрольная сумма не совпала")
+            video_id = secrets.token_hex(16)
+            final = directory / (video_id + ".video")
+            os.replace(str(temp), str(final))
+            metadata = {"id": video_id, "name": name, "size": size, "sha256": expected, "created": time.time()}
+            try:
+                (directory / (video_id + ".json")).write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+            except OSError:
+                final.unlink(missing_ok=True)
+                raise
+            self._json(200, metadata)
+        except (OSError, ValueError):
+            self._json(400, {"error": "Не удалось принять видео; проверьте соединение и место на диске"})
+        finally:
+            if temp is not None and temp.exists():
+                temp.unlink()
+
+    def _get_video(self):
+        if not self._authorized():
+            return self._json(401, {"error": "Войдите заново"})
+        directory = self.server.directory / "videos"
+        if self.path == "/v1/videos":
+            items = []
+            for path in directory.glob("*.json"):
+                try:
+                    item = json.loads(path.read_text(encoding="utf-8"))
+                    if re.fullmatch(r"[0-9a-f]{32}", item.get("id", "")) and (directory / (item["id"] + ".video")).is_file():
+                        items.append(item)
+                except (OSError, ValueError, TypeError):
+                    continue
+            return self._json(200, {"videos": sorted(items, key=lambda x: x.get("created", 0), reverse=True)})
+        video_id = self.path[len("/v1/videos/"):]
+        if not re.fullmatch(r"[0-9a-f]{32}", video_id):
+            return self._json(404, {"error": "Видео не найдено"})
+        path = directory / (video_id + ".video")
+        if not path.is_file():
+            return self._json(404, {"error": "Видео не найдено"})
+        with path.open("rb") as src:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(path.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(src, self.wfile, 1024 * 1024)
 
 
 def command(action: str, directory: Path, port: int = 3055) -> int:
