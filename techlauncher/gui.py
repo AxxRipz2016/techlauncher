@@ -18,7 +18,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import LauncherError, __version__, backups, doctor, flatpak_exp, moddb, personal_sync, scpcb, video_watch, wine
+from . import LauncherError, __version__, backups, doctor, flatpak_exp, hiddify_app, moddb, personal_sync, scpcb, video_watch, wine
 from .catalog_ui import Cards
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
@@ -338,24 +338,37 @@ class App:
             return content
         self.mc_tab = game_page("Minecraft")
         self.scp_tab = game_page("SCP: Containment Breach")
-        ttk.Label(apps, text="OBS Studio", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
-        ttk.Label(apps, text="Запись экрана и трансляции · Flathub · Linux",
-                  wraplength=620).pack(anchor="w", pady=(3, 10))
-        row = ttk.Frame(apps)
-        row.pack(anchor="w")
-        ttk.Button(row, text="Установить OBS", style="Accent.TButton", command=self._obs_install).pack(side="left")
-        ttk.Button(row, text="Запустить OBS", command=self._obs_run).pack(side="left", padx=8)
-        ttk.Label(apps, text="При первом запуске установка может занять время и потребовать много места.",
-                  wraplength=620).pack(anchor="w", pady=(8, 0))
+        app_tabs = ttk.Notebook(apps)
+        app_tabs.pack(fill="both", expand=True)
+        for title, description, install, run in (
+            ("OBS Studio", "Запись экрана и трансляции · Flathub", self._obs_install, self._obs_run),
+            ("Telegram", "Сообщения и звонки · Flathub", lambda: self._app_install(flatpak_exp.TELEGRAM_ID, "Telegram"),
+             lambda: self._app_run(flatpak_exp.TELEGRAM_ID, "Telegram")),
+            ("Hiddify", "Прокси-клиент · требуется своя подписка или профиль", self._hiddify_install, self._hiddify_run),
+        ):
+            page = ttk.Frame(app_tabs, padding=10)
+            app_tabs.add(page, text=title)
+            ttk.Label(page, text=title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+            ttk.Label(page, text=description, wraplength=620).pack(anchor="w", pady=(3, 8))
+            row = ttk.Frame(page)
+            row.pack(anchor="w")
+            ttk.Button(row, text="Установить", style="Accent.TButton", command=install).pack(side="left")
+            ttk.Button(row, text="Запустить", command=run).pack(side="left", padx=8)
+            if title == "Hiddify":
+                ttk.Label(page, text="Без администратора используйте режим прокси; системный VPN может требовать прав.",
+                          wraplength=620).pack(anchor="w", pady=(8, 0))
 
     def _obs_prefix(self):
         local = flatpak_exp.workspace(self.layout) / "redos-prefix"
         return local if local.is_dir() else None
 
     def _obs_install(self) -> None:
+        self._app_install(flatpak_exp.OBS_ID, "OBS Studio")
+
+    def _app_install(self, app_id, title) -> None:
         def task():
             if not sys.platform.startswith("linux"):
-                raise LauncherError("Установка OBS из каталога доступна только на Linux")
+                raise LauncherError("Установка из каталога доступна только на Linux")
             prefix = self._obs_prefix()
             if not flatpak_exp.find_binary(prefix):
                 os_release = flatpak_exp._read("/etc/os-release").lower()
@@ -363,21 +376,41 @@ class App:
                     raise LauncherError("Flatpak не найден. Автоматическая подготовка доступна только для РЕД ОС 8.")
                 self.log("Подготовка Flatpak для РЕД ОС: проверяю и распаковываю пакеты")
                 prefix = flatpak_exp.prepare_redos(self.layout, log=self.log)
-            flatpak_exp.obs(self.layout, "install", prefix, log=self.log, capture=True)
+            flatpak_exp.app(self.layout, app_id, "install", prefix, log=self.log, capture=True)
             from tkinter import messagebox
-            self.call(messagebox.showinfo, "OBS Studio", "OBS Studio установлена.")
-        self.run_task(task, "Установка OBS Studio...")
+            self.call(messagebox.showinfo, title, title + " установлено.")
+        self.run_task(task, "Установка " + title + "...")
 
     def _obs_run(self) -> None:
+        self._app_run(flatpak_exp.OBS_ID, "OBS Studio")
+
+    def _app_run(self, app_id, title) -> None:
         from tkinter import messagebox
         def task():
             try:
-                self.log("Запускаю OBS Studio")
-                flatpak_exp.obs(self.layout, "run", self._obs_prefix(), log=self.log, capture=True)
-                self.log("OBS Studio закрыта")
+                self.log("Запускаю " + title)
+                flatpak_exp.app(self.layout, app_id, "run", self._obs_prefix(), log=self.log, capture=True)
+                self.log(title + " закрыт")
             except Exception as e:
-                self.log(f"Не удалось запустить OBS: {e}")
-                self.call(messagebox.showerror, "OBS Studio", str(e))
+                self.log(f"Не удалось запустить {title}: {e}")
+                self.call(messagebox.showerror, title, str(e))
+        threading.Thread(target=task, daemon=True).start()
+
+    def _hiddify_install(self) -> None:
+        def task():
+            hiddify_app.install(self.layout, log=self.log)
+            from tkinter import messagebox
+            self.call(messagebox.showinfo, "Hiddify", "Hiddify скачан. Для подключения добавьте свою подписку или профиль.")
+        self.run_task(task, "Установка Hiddify...")
+
+    def _hiddify_run(self) -> None:
+        from tkinter import messagebox
+        def task():
+            try:
+                hiddify_app.run(self.layout, log=self.log)
+            except Exception as e:
+                self.log(f"Не удалось запустить Hiddify: {e}")
+                self.call(messagebox.showerror, "Hiddify", str(e))
         threading.Thread(target=task, daemon=True).start()
 
     def _build_mc(self) -> None:

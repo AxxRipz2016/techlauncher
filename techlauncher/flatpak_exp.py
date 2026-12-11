@@ -27,6 +27,7 @@ from . import LauncherError
 from .paths import Layout
 
 OBS_ID = "com.obsproject.Studio"
+TELEGRAM_ID = "org.telegram.desktop"
 FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 REDOS_RPMS = (
     "https://mirror.yandex.ru/redos/8.0/x86_64/updates/flatpak-1.18.4-1.red80.x86_64.rpm",
@@ -275,7 +276,9 @@ def _run_logged(cmd, env, timeout, log):
         reader.join(timeout=3)
 
 
-def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print, capture=False) -> int:
+def app(layout: Layout, app_id: str, action: str, prefix: Optional[Path] = None, log=print, capture=False) -> int:
+    if app_id not in (OBS_ID, TELEGRAM_ID):
+        raise LauncherError("Приложение отсутствует в каталоге")
     if not sys.platform.startswith("linux"):
         raise LauncherError("экспериментальный Flatpak доступен только на Linux")
     binary = find_binary(prefix)
@@ -287,8 +290,8 @@ def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print, c
     _prepare(layout)
     commands = {
         "install": [[binary, "remote-add", "--user", "--if-not-exists", "flathub", FLATHUB],
-                    [binary, "install", "--user", "--noninteractive", "flathub", OBS_ID]],
-        "run": [[binary, "run", "--user", OBS_ID]],
+                    [binary, "install", "--user", "--noninteractive", "flathub", app_id]],
+        "run": [[binary, "run", "--user", app_id]],
     }
     if action not in commands:
         raise LauncherError("неизвестное действие Flatpak")
@@ -307,3 +310,7 @@ def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print, c
                                 if c.status in ("FAIL", "WARN"))
             raise LauncherError(f"Flatpak завершился с кодом {returncode}; вывод команды выше.\n" + reasons)
     return 0
+
+
+def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print, capture=False) -> int:
+    return app(layout, OBS_ID, action, prefix, log, capture)

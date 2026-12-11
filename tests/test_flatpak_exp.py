@@ -62,6 +62,14 @@ class FlatpakExperimentTest(unittest.TestCase):
             self.assertEqual(calls[0].kwargs["env"]["FLATPAK_USER_DIR"],
                              str(flatpak_exp.workspace(layout) / "installation"))
 
+    def test_telegram_install_uses_telegram_app_id(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(flatpak_exp, "find_binary", return_value="/some/flatpak"), \
+                mock.patch.object(flatpak_exp.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            flatpak_exp.app(Layout(Path(d)), flatpak_exp.TELEGRAM_ID, "install", log=lambda s: None)
+            self.assertIn("org.telegram.desktop", run.call_args_list[-1].args[0])
+
     def test_failed_command_reports_exit_code(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "platform", "linux"), \
                 mock.patch.object(flatpak_exp, "find_binary", return_value="/some/flatpak"), \
