@@ -82,11 +82,11 @@ class App:
         root.configure(background="#111722")
         self._configure_style()
 
-        header = ttk.Frame(root, padding=(22, 18, 22, 14), style="Header.TFrame")
+        header = ttk.Frame(root, padding=(22, 13, 22, 10), style="Header.TFrame")
         header.pack(fill="x")
-        ttk.Label(header, text="TECHLAUNCHER", style="Brand.TLabel").pack(anchor="w")
-        ttk.Label(header, text="Игры, настройки и проверка компьютера в одном месте",
-                  style="Subtitle.TLabel").pack(anchor="w", pady=(4, 0))
+        ttk.Label(header, text="TECH", style="BrandAccent.TLabel").pack(side="left")
+        ttk.Label(header, text="LAUNCHER", style="Brand.TLabel").pack(side="left")
+        ttk.Label(header, text="ИГРЫ  /  ПРИЛОЖЕНИЯ", style="HeaderMeta.TLabel").pack(side="right", padx=(12, 0))
 
         nb = ttk.Notebook(root)
         self.notebook = nb
@@ -132,13 +132,17 @@ class App:
     def _configure_style(self) -> None:
         style = self.ttk.Style(self.root)
         style.theme_use("clam")
-        bg, panel, field = "#111722", "#1a2433", "#253247"
-        text, muted, accent = "#edf3fc", "#aebed2", "#58c99a"
+        bg, panel, field = "#10151f", "#192230", "#263447"
+        text, muted, accent = "#edf3fc", "#b3c2d4", "#70dfb0"
         style.configure(".", font=("TkDefaultFont", 10), background=bg, foreground=text)
         style.configure("TFrame", background=bg)
         style.configure("Header.TFrame", background=bg)
         style.configure("Brand.TLabel", background=bg, foreground=text,
-                        font=("TkDefaultFont", 18, "bold"))
+                        font=("TkDefaultFont", 16, "bold"))
+        style.configure("BrandAccent.TLabel", background=bg, foreground=accent,
+                        font=("TkDefaultFont", 16, "bold"))
+        style.configure("HeaderMeta.TLabel", background=bg, foreground=muted,
+                        font=("TkDefaultFont", 9, "bold"))
         style.configure("Subtitle.TLabel", background=bg, foreground=muted)
         style.configure("Section.TLabel", background=bg, foreground=muted,
                         font=("TkDefaultFont", 9, "bold"))
@@ -149,6 +153,8 @@ class App:
         style.map("TNotebook.Tab", background=[("selected", panel), ("active", "#304158")],
                   foreground=[("selected", text)])
         style.configure("TNotebook.Client", background=panel, borderwidth=0)
+        style.layout("Content.TNotebook.Tab", [])
+        style.configure("Content.TNotebook", background=panel, borderwidth=0)
         style.configure("Card.TFrame", background=panel)
         style.configure("Card.TLabel", background=panel, foreground=text)
         style.configure("Card.TCheckbutton", background=panel, foreground=text)
@@ -162,6 +168,12 @@ class App:
         style.configure("Accent.TButton", background="#58c99a", foreground="#10231b",
                         font=("TkDefaultFont", 10, "bold"))
         style.map("Accent.TButton", background=[("pressed", "#42b585"), ("active", "#79d9af")])
+        style.configure("Catalog.TButton", background="#26384a", foreground="#e5eef7",
+                        padding=(14, 8), anchor="w", font=("TkDefaultFont", 10, "bold"))
+        style.map("Catalog.TButton", background=[("active", "#344c60"), ("pressed", "#344c60")])
+        style.configure("CatalogSelected.TButton", background="#386457", foreground="#ffffff",
+                        padding=(14, 8), anchor="w", font=("TkDefaultFont", 10, "bold"))
+        style.map("CatalogSelected.TButton", background=[("active", "#477969")])
         for name in ("TEntry", "TCombobox", "TSpinbox"):
             style.configure(name, fieldbackground=field, foreground=text, padding=6,
                             borderwidth=0, arrowcolor=text)
@@ -312,6 +324,47 @@ class App:
 
     # ------------------------------------------------------------ Minecraft
 
+    def _catalog_icon(self, kind):
+        """Небольшие встроенные значки, доступные без сети и дополнительных библиотек."""
+        size = 40
+        colors = {"minecraft": (77, 146, 98), "scp": (115, 129, 151),
+                  "obs": (117, 108, 170), "telegram": (57, 155, 201), "hiddify": (78, 159, 141)}
+        base = colors[kind]
+        image = self.tk.PhotoImage(width=size, height=size)
+        pixels = []
+        for y in range(size):
+            row = []
+            for x in range(size):
+                # Тёмные углы образуют круглый цветной значок.
+                color = base if (x - 19.5) ** 2 + (y - 19.5) ** 2 < 19 ** 2 else (38, 56, 74)
+                if kind == "minecraft" and 10 <= x < 30 and 10 <= y < 31:
+                    color = (119, 190, 115) if y < 16 else (117, 81, 60)
+                    if y >= 16 and (x // 4 + y // 4) % 3 == 0:
+                        color = (157, 110, 76)
+                elif kind == "scp":
+                    distance = (x - 20) ** 2 + (y - 20) ** 2
+                    if 65 <= distance <= 115 or (18 <= x <= 21 and 15 <= y <= 25) or (15 <= x <= 25 and 18 <= y <= 21):
+                        color = (237, 243, 250)
+                elif kind == "obs":
+                    if any((x - cx) ** 2 + (y - cy) ** 2 < 27 for cx, cy in ((20, 12), (13, 24), (27, 24))) or (x - 20) ** 2 + (y - 20) ** 2 < 12:
+                        color = (238, 241, 252)
+                elif kind == "telegram":
+                    if 10 <= x <= 30 and 11 <= y <= 29 and y >= 25 - (x - 10) // 2 and y <= 29 - (x - 10) // 2:
+                        color = (242, 250, 255)
+                elif kind == "hiddify":
+                    if 11 <= x <= 29 and 10 <= y <= 28 and abs(x - 20) <= max(2, 14 - y // 2):
+                        color = (221, 250, 240)
+                        if 17 <= x <= 22 and 16 <= y <= 23:
+                            color = base
+                row.append("#%02x%02x%02x" % color)
+            pixels.append("{" + " ".join(row) + "}")
+        image.put(" ".join(pixels))
+        for y in range(size):
+            for x in range(size):
+                if (x - 19.5) ** 2 + (y - 19.5) ** 2 >= 19 ** 2:
+                    image.transparency_set(x, y, True)
+        return image
+
     def _build_catalog(self) -> None:
         ttk = self.ttk
         frame = self.catalog_tab
@@ -321,8 +374,24 @@ class App:
         apps = ttk.Frame(categories, padding=12)
         categories.add(games, text="Игры")
         categories.add(apps, text="Приложения")
-        game_tabs = ttk.Notebook(games)
+        game_cards = ttk.Frame(games)
+        game_cards.pack(fill="x", pady=(0, 8))
+        game_tabs = ttk.Notebook(games, style="Content.TNotebook")
+        self.game_catalog_pages = game_tabs
         game_tabs.pack(fill="both", expand=True)
+        self._catalog_icons = {kind: self._catalog_icon(kind) for kind in ("minecraft", "scp", "obs", "telegram", "hiddify")}
+        game_buttons = []
+        def select_game(index):
+            game_tabs.select(index)
+            for number, button in enumerate(game_buttons):
+                button.configure(style="CatalogSelected.TButton" if number == index else "Catalog.TButton")
+        for index, title in enumerate(("Minecraft\nМиры и моды", "SCP: Containment Breach\nХоррор и модификации")):
+            game_cards.columnconfigure(index, weight=1, uniform="games")
+            button = ttk.Button(game_cards, text=title, style="Catalog.TButton",
+                                image=self._catalog_icons[("minecraft", "scp")[index]], compound="left",
+                                command=lambda number=index: select_game(number))
+            button.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 4, 4 if index == 0 else 0))
+            game_buttons.append(button)
         def game_page(title):
             outer = ttk.Frame(game_tabs)
             canvas = self.tk.Canvas(outer, background="#1a2433", highlightthickness=0, borderwidth=0)
@@ -338,14 +407,30 @@ class App:
             return content
         self.mc_tab = game_page("Minecraft")
         self.scp_tab = game_page("SCP: Containment Breach")
-        app_tabs = ttk.Notebook(apps)
+        select_game(0)
+        app_cards = ttk.Frame(apps)
+        app_cards.pack(fill="x", pady=(0, 8))
+        app_tabs = ttk.Notebook(apps, style="Content.TNotebook")
+        self.app_catalog_pages = app_tabs
         app_tabs.pack(fill="both", expand=True)
-        for title, description, install, run in (
+        app_buttons = []
+        def select_app(index):
+            app_tabs.select(index)
+            for number, button in enumerate(app_buttons):
+                button.configure(style="CatalogSelected.TButton" if number == index else "Catalog.TButton")
+        for index, (title, description, install, run) in enumerate((
             ("OBS Studio", "Запись экрана и трансляции · Flathub", self._obs_install, self._obs_run),
             ("Telegram", "Сообщения и звонки · Flathub", lambda: self._app_install(flatpak_exp.TELEGRAM_ID, "Telegram"),
              lambda: self._app_run(flatpak_exp.TELEGRAM_ID, "Telegram")),
             ("Hiddify", "Прокси-клиент · требуется своя подписка или профиль", self._hiddify_install, self._hiddify_run),
-        ):
+        )):
+            app_cards.columnconfigure(index, weight=1, uniform="apps")
+            subtitle = ("Запись видео", "Общение", "Прокси")[index]
+            button = ttk.Button(app_cards, text=title + "\n" + subtitle, style="Catalog.TButton",
+                                image=self._catalog_icons[("obs", "telegram", "hiddify")[index]], compound="left",
+                                command=lambda number=index: select_app(number))
+            button.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0 if index == 2 else 4))
+            app_buttons.append(button)
             page = ttk.Frame(app_tabs, padding=10)
             app_tabs.add(page, text=title)
             ttk.Label(page, text=title, font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
@@ -367,6 +452,7 @@ class App:
             if title == "Hiddify":
                 ttk.Label(page, text="Без администратора используйте режим прокси; системный VPN может требовать прав.",
                           wraplength=620).pack(anchor="w", pady=(8, 0))
+        select_app(0)
 
     def _obs_prefix(self):
         local = flatpak_exp.workspace(self.layout) / "redos-prefix"
