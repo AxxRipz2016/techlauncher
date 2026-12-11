@@ -245,7 +245,7 @@ def inspect_rpm(path: Path) -> List[Check]:
     return result
 
 
-def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print) -> int:
+def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print, capture=False) -> int:
     if not sys.platform.startswith("linux"):
         raise LauncherError("экспериментальный Flatpak доступен только на Linux")
     binary = find_binary(prefix)
@@ -265,7 +265,18 @@ def obs(layout: Layout, action: str, prefix: Optional[Path] = None, log=print) -
     for cmd in commands[action]:
         log("Эксперимент: " + " ".join(cmd))
         try:
-            proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, timeout=3600 if action == "install" else None)
+            if capture:
+                with tempfile.TemporaryFile() as output:
+                    proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=output,
+                                          stderr=subprocess.STDOUT, timeout=3600 if action == "install" else None)
+                    output.seek(0, os.SEEK_END)
+                    length = output.tell()
+                    output.seek(max(0, length - 8000))
+                    details = output.read().decode("utf-8", errors="replace").strip()
+                    if details:
+                        log(details)
+            else:
+                proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, timeout=3600 if action == "install" else None)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise LauncherError(f"Flatpak не запустился: {e}. Выполните flatpak-exp check") from None
         if proc.returncode:
