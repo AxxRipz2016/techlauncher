@@ -85,3 +85,16 @@ class FlatpakExperimentTest(unittest.TestCase):
                 flatpak_exp.prepare_redos(Layout(Path(d)), log=lambda s: None)
             run.assert_not_called()
             self.assertFalse((flatpak_exp.workspace(Layout(Path(d))) / "redos-prefix").exists())
+
+    def test_failed_preparation_keeps_existing_prefix(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(flatpak_exp.platform, "machine", return_value="x86_64"), \
+                mock.patch.object(flatpak_exp.shutil, "which", return_value="/usr/bin/tool"), \
+                mock.patch.object(flatpak_exp.urllib.request, "urlopen", side_effect=OSError("network")):
+            layout = Layout(Path(d))
+            marker = flatpak_exp.workspace(layout) / "redos-prefix" / "marker"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("kept")
+            with self.assertRaises(LauncherError):
+                flatpak_exp.prepare_redos(layout, log=lambda s: None)
+            self.assertEqual(marker.read_text(), "kept")

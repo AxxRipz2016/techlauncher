@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -28,6 +29,7 @@ FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 REDOS_RPMS = (
     "https://mirror.yandex.ru/redos/8.0/x86_64/updates/flatpak-1.18.4-1.red80.x86_64.rpm",
     "https://mirror.yandex.ru/redos/8.0/x86_64/updates/flatpak-libs-1.18.4-1.red80.x86_64.rpm",
+    "https://mirror.yandex.ru/redos/8.0/x86_64/updates/malcontent-libs-0.12.0-2.red80.x86_64.rpm",
     "https://mirror.yandex.ru/redos/8.0/x86_64/os/ostree-libs-2022.6-2.red80.x86_64.rpm",
 )
 
@@ -53,8 +55,6 @@ def prepare_redos(layout: Layout, log=print) -> Path:
     root = workspace(layout)
     root.mkdir(parents=True, exist_ok=True)
     target = root / "redos-prefix"
-    if target.exists():
-        raise LauncherError(f"Папка уже существует: {target}. Она не будет перезаписана.")
     try:
         with tempfile.TemporaryDirectory(prefix="prepare-", dir=str(root)) as tmp:
             temp = Path(tmp)
@@ -88,7 +88,18 @@ def prepare_redos(layout: Layout, log=print) -> Path:
                                                stderr=subprocess.PIPE, timeout=120)
                     if extracted.returncode:
                         raise LauncherError("Ошибка извлечения RPM: " + extracted.stderr.decode(errors="replace"))
-            prefix.rename(target)
+            backup = None
+            if target.exists():
+                backup = root / ("redos-prefix-backup-" + uuid.uuid4().hex)
+                target.rename(backup)
+            try:
+                prefix.rename(target)
+            except OSError:
+                if backup is not None:
+                    backup.rename(target)
+                raise
+            if backup is not None:
+                log(f"Предыдущая версия сохранена: {backup}")
     except LauncherError:
         raise
     except (OSError, subprocess.SubprocessError) as e:
@@ -154,6 +165,13 @@ def diagnose(layout: Layout, prefix: Optional[Path] = None) -> List[Check]:
     if binary:
         code, output = _run([binary, "--version"], env)
         result.append(Check("OK" if code == 0 else "FAIL", "Flatpak", f"{binary}: {output or 'нет вывода'}"))
+        if code != 0 and shutil.which("ldd"):
+            ldd_code, ldd_output = _run(["ldd", binary], env)
+            missing = [line.strip() for line in ldd_output.splitlines() if "not found" in line]
+            if missing:
+                result.append(Check("FAIL", "Недостающие библиотеки", "; ".join(missing)))
+            elif ldd_code:
+                result.append(Check("WARN", "Проверка библиотек", ldd_output or f"код {ldd_code}"))
     else:
         result.append(Check("FAIL", "Flatpak", "не найден; укажите --prefix с локальной сборкой или подготовленными RPM"))
     for lib, label in (("glib-2.0", "GLib"), ("ostree-1", "OSTree")):
