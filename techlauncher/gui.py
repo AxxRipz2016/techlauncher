@@ -354,6 +354,16 @@ class App:
             row.pack(anchor="w")
             ttk.Button(row, text="Установить", style="Accent.TButton", command=install).pack(side="left")
             ttk.Button(row, text="Запустить", command=run).pack(side="left", padx=8)
+            if title == "Telegram":
+                self.telegram_proxy = self.tk.BooleanVar(value=self.settings.get("telegram_hiddify_proxy", True))
+                self.telegram_proxy_port = self.tk.StringVar(value=str(self.settings.get("telegram_hiddify_port", 12334)))
+                options = ttk.Frame(page)
+                options.pack(anchor="w", pady=(6, 0))
+                ttk.Checkbutton(options, text="Прокси Hiddify", variable=self.telegram_proxy).pack(side="left")
+                ttk.Label(options, text="Порт:").pack(side="left", padx=(10, 4))
+                ttk.Entry(options, textvariable=self.telegram_proxy_port, width=7).pack(side="left")
+                ttk.Label(page, text="Подключите Hiddify и подтвердите прокси в Telegram, если он спросит.",
+                          wraplength=620).pack(anchor="w", pady=(4, 0))
             if title == "Hiddify":
                 ttk.Label(page, text="Без администратора используйте режим прокси; системный VPN может требовать прав.",
                           wraplength=620).pack(anchor="w", pady=(8, 0))
@@ -386,10 +396,27 @@ class App:
 
     def _app_run(self, app_id, title) -> None:
         from tkinter import messagebox
+        proxy_port = None
+        if app_id == flatpak_exp.TELEGRAM_ID:
+            enabled = self.telegram_proxy.get()
+            self.settings.set("telegram_hiddify_proxy", enabled)
+            if enabled:
+                try:
+                    proxy_port = int(self.telegram_proxy_port.get())
+                    if not 1 <= proxy_port <= 65535:
+                        raise ValueError()
+                except ValueError:
+                    messagebox.showerror("Telegram", "Порт прокси должен быть числом от 1 до 65535.", parent=self.root)
+                    return
+                self.settings.set("telegram_hiddify_port", proxy_port)
+            self.settings.save()
         def task():
             try:
                 self.log("Запускаю " + title)
-                flatpak_exp.app(self.layout, app_id, "run", self._obs_prefix(), log=self.log, capture=True)
+                if proxy_port is not None:
+                    self.log(f"Telegram: предлагаю SOCKS5 127.0.0.1:{proxy_port}. Подключите Hiddify и подтвердите прокси в Telegram.")
+                flatpak_exp.app(self.layout, app_id, "run", self._obs_prefix(), log=self.log, capture=True,
+                                 telegram_proxy_port=proxy_port)
                 self.log(title + " закрыт")
             except Exception as e:
                 self.log(f"Не удалось запустить {title}: {e}")

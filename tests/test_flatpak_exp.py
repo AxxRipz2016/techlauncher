@@ -70,6 +70,24 @@ class FlatpakExperimentTest(unittest.TestCase):
             flatpak_exp.app(Layout(Path(d)), flatpak_exp.TELEGRAM_ID, "install", log=lambda s: None)
             self.assertIn("org.telegram.desktop", run.call_args_list[-1].args[0])
 
+    def test_telegram_proxy_uses_local_socks_link(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(flatpak_exp, "find_binary", return_value="/some/flatpak"), \
+                mock.patch.object(flatpak_exp.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            flatpak_exp.app(Layout(Path(d)), flatpak_exp.TELEGRAM_ID, "run", log=lambda s: None,
+                            telegram_proxy_port=12334)
+            self.assertEqual(run.call_args.args[0][-2:],
+                             ["--", "tg://socks?server=127.0.0.1&port=12334"])
+
+    def test_telegram_proxy_port_is_validated(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(flatpak_exp, "find_binary", return_value="/some/flatpak"), \
+                mock.patch.object(flatpak_exp.subprocess, "run") as run:
+            with self.assertRaises(LauncherError):
+                flatpak_exp.app(Layout(Path(d)), flatpak_exp.TELEGRAM_ID, "run", telegram_proxy_port=70000)
+            run.assert_not_called()
+
     def test_failed_command_reports_exit_code(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(sys, "platform", "linux"), \
                 mock.patch.object(flatpak_exp, "find_binary", return_value="/some/flatpak"), \

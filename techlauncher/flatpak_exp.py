@@ -276,7 +276,8 @@ def _run_logged(cmd, env, timeout, log):
         reader.join(timeout=3)
 
 
-def app(layout: Layout, app_id: str, action: str, prefix: Optional[Path] = None, log=print, capture=False) -> int:
+def app(layout: Layout, app_id: str, action: str, prefix: Optional[Path] = None, log=print, capture=False,
+        telegram_proxy_port: Optional[int] = None) -> int:
     if app_id not in (OBS_ID, TELEGRAM_ID):
         raise LauncherError("Приложение отсутствует в каталоге")
     if not sys.platform.startswith("linux"):
@@ -293,6 +294,10 @@ def app(layout: Layout, app_id: str, action: str, prefix: Optional[Path] = None,
                     [binary, "install", "--user", "--noninteractive", "flathub", app_id]],
         "run": [[binary, "run", "--user", app_id]],
     }
+    if telegram_proxy_port is not None:
+        if app_id != TELEGRAM_ID or action != "run" or not isinstance(telegram_proxy_port, int) or not 1 <= telegram_proxy_port <= 65535:
+            raise LauncherError("Некорректный порт прокси Telegram")
+        commands["run"][0].extend(["--", f"tg://socks?server=127.0.0.1&port={telegram_proxy_port}"])
     if action not in commands:
         raise LauncherError("неизвестное действие Flatpak")
     for cmd in commands[action]:
