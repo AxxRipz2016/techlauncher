@@ -71,6 +71,8 @@ class App:
         self.cancel_login = False
         self.transfer_restored = False
         self.personal_client = None
+        self.modern_process = None
+        self.modern_starting = False
         self.video_stop = None
         self.scp_diagnostic = deque(maxlen=150)
         self.scp_diagnostic_lock = threading.Lock()
@@ -87,6 +89,7 @@ class App:
         header.pack(fill="x")
         ttk.Label(header, text="TECH", style="BrandAccent.TLabel").pack(side="left")
         ttk.Label(header, text="LAUNCHER", style="Brand.TLabel").pack(side="left")
+        ttk.Button(header, text="Новое окно Qt", command=self._open_modern_ui).pack(side="right", padx=(10, 0))
         ttk.Label(header, text="ИГРЫ  /  ПРИЛОЖЕНИЯ", style="HeaderMeta.TLabel").pack(side="right", padx=(12, 0))
 
         nb = ttk.Notebook(root)
@@ -311,8 +314,83 @@ class App:
 
     def _on_close(self) -> None:
         self.cancel_login = True
+        if self.modern_process is not None and self.modern_process.poll() is None:
+            self.modern_process.terminate()
         self._save_settings()
         self.root.destroy()
+
+    def _show_legacy_game(self, index):
+        self.notebook.select(self.catalog_tab)
+        self.catalog_categories.select(0)
+        self.select_game_catalog(index)
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def _show_flathub_from_modern(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self._flathub_catalog()
+
+    def _modern_action(self, action):
+        actions = {
+            "game_minecraft": lambda: self._show_legacy_game(0),
+            "game_scp": lambda: self._show_legacy_game(1),
+            "flathub": self._show_flathub_from_modern,
+            "show_main": lambda: (self.root.deiconify(), self.root.lift(), self.root.focus_force()),
+            "install_obs": self._obs_install,
+            "run_obs": self._obs_run,
+            "install_telegram": lambda: self._app_install(flatpak_exp.TELEGRAM_ID, "Telegram"),
+            "run_telegram": lambda: self._app_run(flatpak_exp.TELEGRAM_ID, "Telegram"),
+            "install_hiddify": self._hiddify_install,
+            "run_hiddify": self._hiddify_run,
+        }
+        if action in actions:
+            actions[action]()
+
+    def _open_modern_ui(self):
+        from tkinter import messagebox
+        if self.modern_starting or (self.modern_process is not None and self.modern_process.poll() is None):
+            self.log("Новое окно Qt уже открыто или запускается")
+            return
+        packages = browser_graphical.workspace(self.layout) / "packages"
+        if not packages.is_dir():
+            if self.busy:
+                self.log("Подождите, предыдущее действие ещё выполняется")
+                return
+            self.modern_starting = True
+            def prepare():
+                try:
+                    browser_graphical.install(self.layout, log=self.log)
+                    self.call(self._start_modern_ui)
+                finally:
+                    self.modern_starting = False
+            self.run_task(prepare, "Подготовка нового окна Qt...")
+            return
+        self._start_modern_ui()
+
+    def _start_modern_ui(self):
+        from tkinter import messagebox
+        try:
+            process = subprocess.Popen([sys.executable, "-u", "-m", "techlauncher.modern_ui"],
+                                       env=browser_graphical.environment(self.layout), **self._popen_kwargs())
+        except OSError as e:
+            messagebox.showerror("Новое окно", f"Не удалось запустить Qt: {e}", parent=self.root)
+            return
+        self.modern_process = process
+        def watch():
+            for line in process.stdout:
+                line = line.rstrip()
+                if line.startswith("TECHLAUNCHER_ACTION "):
+                    self.call(self._modern_action, line[len("TECHLAUNCHER_ACTION "):])
+                elif line:
+                    self.log("Qt: " + line)
+            code = process.wait()
+            if code:
+                self.log(f"Новое окно Qt завершилось с кодом {code}. Проверьте журнал и системные библиотеки.")
+                self.call(messagebox.showerror, "Новое окно", "Окно Qt не запустилось или завершилось с ошибкой. Подробности в журнале.")
+        threading.Thread(target=watch, daemon=True).start()
 
     def _save_settings(self) -> None:
         if self.transfer_restored:
@@ -415,6 +493,7 @@ class App:
         ttk.Button(browse, text="Пробный браузер", command=self._browser_window).pack(side="right", padx=(0, 8))
         ttk.Label(browse, text="Игры и приложения", font=("TkDefaultFont", 10, "bold")).pack(side="left")
         categories = ttk.Notebook(frame)
+        self.catalog_categories = categories
         categories.pack(fill="both", expand=True)
         games = ttk.Frame(categories, padding=8)
         apps = ttk.Frame(categories, padding=12)
@@ -431,6 +510,7 @@ class App:
             game_tabs.select(index)
             for number, button in enumerate(game_buttons):
                 button.configure(style="CatalogSelected.TButton" if number == index else "Catalog.TButton")
+        self.select_game_catalog = select_game
         for index, title in enumerate(("Minecraft\nМиры и моды", "SCP: Containment Breach\nХоррор и модификации")):
             game_cards.columnconfigure(index, weight=1, uniform="games")
             button = ttk.Button(game_cards, text=title, style="Catalog.TButton",
