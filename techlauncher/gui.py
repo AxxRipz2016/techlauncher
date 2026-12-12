@@ -19,7 +19,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import LauncherError, __version__, backups, doctor, flatpak_exp, flathub_catalog, hiddify_app, moddb, personal_sync, scpcb, video_watch, wine
+from . import LauncherError, __version__, backups, browser_exp, doctor, flatpak_exp, flathub_catalog, hiddify_app, moddb, personal_sync, scpcb, video_watch, wine
 from .catalog_ui import Cards
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
@@ -412,6 +412,7 @@ class App:
         browse = ttk.Frame(frame)
         browse.pack(fill="x", pady=(0, 5))
         ttk.Button(browse, text="Открыть каталог Flathub", command=self._flathub_catalog).pack(side="right")
+        ttk.Button(browse, text="Пробный браузер", command=self._browser_window).pack(side="right", padx=(0, 8))
         ttk.Label(browse, text="Игры и приложения", font=("TkDefaultFont", 10, "bold")).pack(side="left")
         categories = ttk.Notebook(frame)
         categories.pack(fill="both", expand=True)
@@ -505,6 +506,77 @@ class App:
                 ttk.Label(page, text="Без администратора используйте режим прокси; системный VPN может требовать прав.",
                           wraplength=620).pack(anchor="w", pady=(8, 0))
         select_app(0)
+
+    def _browser_window(self) -> None:
+        tk, ttk = self.tk, self.ttk
+        win = tk.Toplevel(self.root)
+        win.title("Пробный браузер — TechLauncher")
+        win.geometry("850x620")
+        win.minsize(660, 450)
+        win.configure(background="#111722")
+        outer = ttk.Frame(win, padding=12)
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text="ПРОБНЫЙ БРАУЗЕР", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(outer, text="Текст и ссылки; без JavaScript, изображений и форм. Сеть и TLS не изменяются.",
+                  wraplength=800).pack(anchor="w", pady=(2, 8))
+        bar = ttk.Frame(outer)
+        bar.pack(fill="x")
+        address = tk.StringVar(value="https://sheptun.duckdns.org/techlauncher")
+        entry = ttk.Entry(bar, textvariable=address)
+        entry.pack(side="left", fill="x", expand=True)
+        status = tk.StringVar(value="Введите адрес и нажмите «Открыть»")
+        ttk.Label(outer, textvariable=status, wraplength=800).pack(anchor="w", pady=(8, 4))
+        body = ttk.Frame(outer)
+        body.pack(fill="both", expand=True)
+        text = tk.Text(body, wrap="word", background="#1a2433", foreground="#edf3fc",
+                       insertbackground="#ffffff", relief="flat", padx=12, pady=10)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set, state="disabled")
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        generation = {"value": 0}
+        def navigate(url):
+            try:
+                url = browser_exp.checked_url(url)
+            except LauncherError as e:
+                status.set(str(e))
+                return
+            generation["value"] += 1
+            current = generation["value"]
+            address.set(url)
+            status.set("Загрузка...")
+            def finish(page, parts, error):
+                if not win.winfo_exists() or current != generation["value"]:
+                    return
+                if error:
+                    status.set(error)
+                    return
+                address.set(page.url)
+                status.set(f"HTTP {page.status} · {page.content_type} · Текстовый просмотр")
+                text.configure(state="normal")
+                text.delete("1.0", "end")
+                for tag in text.tag_names():
+                    if tag.startswith("link_"):
+                        text.tag_delete(tag)
+                for index, (part, href) in enumerate(parts):
+                    if href:
+                        tag = "link_" + str(index)
+                        text.insert("end", part, tag)
+                        text.tag_configure(tag, foreground="#70dfb0", underline=True)
+                        text.tag_bind(tag, "<Button-1>", lambda event, target=href: navigate(target))
+                    else:
+                        text.insert("end", part)
+                text.configure(state="disabled")
+                text.yview_moveto(0)
+            def worker():
+                try:
+                    page = browser_exp.fetch(url)
+                    self.call(finish, page, browser_exp.render(page), None)
+                except Exception as e:
+                    self.call(finish, None, None, str(e))
+            threading.Thread(target=worker, daemon=True).start()
+        ttk.Button(bar, text="Открыть", command=lambda: navigate(address.get())).pack(side="left", padx=(8, 0))
+        entry.bind("<Return>", lambda event: navigate(address.get()))
 
     def _flathub_catalog(self) -> None:
         tk, ttk = self.tk, self.ttk
