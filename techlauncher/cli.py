@@ -103,6 +103,17 @@ def cmd_doctor(args, layout: Layout) -> int:
 
 
 def cmd_gui(args, layout: Layout) -> int:
+    if getattr(args, "legacy", False):
+        from . import gui
+        return gui.run(layout)
+    from . import qt_bootstrap
+    try:
+        code = qt_bootstrap.launch(layout, log=info)
+        if code == 0:
+            return 0
+        print(f"Окно Qt завершилось с кодом {code}; открываю запасной интерфейс.", file=sys.stderr)
+    except LauncherError as e:
+        print(f"Не удалось подготовить Qt: {e}. Открываю запасной интерфейс.", file=sys.stderr)
     from . import gui
     return gui.run(layout)
 
@@ -381,6 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", metavar="КОМАНДА")
 
     s = sub.add_parser("gui", help="открыть окно лаунчера")
+    s.add_argument("--legacy", action="store_true", help="открыть запасное окно Tkinter")
     s.set_defaults(func=cmd_gui)
     s = sub.add_parser("doctor", help="проверить компьютер")
     s.set_defaults(func=cmd_doctor)

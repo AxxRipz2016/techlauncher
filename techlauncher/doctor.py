@@ -115,19 +115,29 @@ def run(layout: Layout) -> List[Check]:
     py_ok = sys.version_info >= (3, 8)
     checks.append(Check(OK if py_ok else FAIL, "Python", platform.python_version(),
                         "" if py_ok else "нужен Python 3.8 или новее"))
+    from . import qt_bootstrap
+    qt_direct = qt_bootstrap._system_qt_available()
+    qt_local = False
+    if not qt_direct:
+        for directory in (layout.main_dir / "experimental" / "qt" / "packages",
+                          layout.main_dir / "experimental" / "browser" / "packages"):
+            if directory.is_dir() and qt_bootstrap._qt_importable(qt_bootstrap.browser_graphical.environment(layout, directory)):
+                qt_local = True
+                break
+    checks.append(Check(OK if qt_direct or qt_local else INFO, "Окно лаунчера (Qt)",
+                        "компоненты доступны" if qt_direct or qt_local else "компоненты не найдены",
+                        "" if qt_direct or qt_local else "при запуске окна лаунчер попробует установить Qt в пользовательскую папку"))
     try:
         import tkinter  # noqa: F401
-        checks.append(Check(OK, "Окно лаунчера (tkinter)", "есть"))
+        checks.append(Check(OK, "Запасное окно (tkinter)", "есть"))
     except ImportError:
         portable = layout.main_dir / "python" / "bin" / "python3"
         if portable.is_file():
-            checks.append(Check(OK, "Окно лаунчера (tkinter)",
-                                f"есть в переносном Python ({portable}); окно открывается через start.py"))
+            checks.append(Check(INFO, "Запасное окно (tkinter)",
+                                f"есть в другом Python ({portable}); требуется запустить его отдельно"))
         else:
-            checks.append(Check(INFO, "Окно лаунчера (tkinter)", "нет",
-                                "в этом Python окна нет (пакет python3-tkinter ставится только с sudo). "
-                                "Запустите лаунчер через start.py — он сам скачает переносной Python "
-                                "с окном. Команды в терминале работают и так"))
+            checks.append(Check(INFO, "Запасное окно (tkinter)", "нет",
+                                "основной интерфейс использует Qt; без tkinter запасное окно недоступно"))
 
     try:
         layout.main_dir.mkdir(parents=True, exist_ok=True)

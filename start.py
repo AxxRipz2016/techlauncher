@@ -250,13 +250,7 @@ def main() -> int:
         update(app)
     current = app / "current"
 
-    # Окно без tkinter не откроется — перезапускаемся через переносной Python.
-    if wants_gui(args) and not has_tkinter() and os.environ.get("TECHL_PORTABLE_PY") != "1":
-        exe = ensure_portable_python(root)
-        if exe is not None:
-            os.environ["TECHL_PORTABLE_PY"] = "1"
-            script = str(Path(__file__).resolve())
-            os.execv(str(exe), [str(exe), script, "--no-update", *args])
+    # Основной интерфейс теперь использует Qt; tkinter нужен только запасному окну.
     if not (current / "techlauncher" / "__init__.py").is_file():
         print(f"[start] лаунчер не найден в {current}; запустите без --no-update")
         return 1
