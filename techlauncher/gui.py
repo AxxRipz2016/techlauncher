@@ -19,7 +19,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import LauncherError, __version__, backups, browser_exp, doctor, flatpak_exp, flathub_catalog, hiddify_app, moddb, personal_sync, scpcb, video_watch, wine
+from . import LauncherError, __version__, backups, browser_exp, browser_graphical, doctor, flatpak_exp, flathub_catalog, hiddify_app, moddb, personal_sync, scpcb, video_watch, wine
 from .catalog_ui import Cards
 from .mc import auth as mc_auth
 from .mc import launch as mc_launch
@@ -517,6 +517,28 @@ class App:
         outer = ttk.Frame(win, padding=12)
         outer.pack(fill="both", expand=True)
         ttk.Label(outer, text="ПРОБНЫЙ БРАУЗЕР", style="Brand.TLabel").pack(anchor="w")
+        graphic = ttk.Frame(outer)
+        graphic.pack(fill="x", pady=(6, 0))
+        def install_graphics():
+            def task():
+                browser_graphical.install(self.layout, log=self.log)
+                self.call(status.set, "Графический движок установлен. Нажмите «Открыть графический браузер».")
+            self.run_task(task, "Установка графического браузера...")
+        def run_graphics():
+            from tkinter import messagebox
+            try:
+                proxy_port = int(self.settings.get("telegram_hiddify_port", 12334))
+            except (TypeError, ValueError):
+                proxy_port = 12334
+            def task():
+                try:
+                    browser_graphical.run(self.layout, log=self.log, proxy_port=proxy_port)
+                except Exception as e:
+                    self.log(f"Графический браузер: {e}")
+                    self.call(messagebox.showerror, "Графический браузер", str(e))
+            threading.Thread(target=task, daemon=True).start()
+        ttk.Button(graphic, text="Установить графический движок", command=install_graphics).pack(side="left")
+        ttk.Button(graphic, text="Открыть графический браузер", style="Accent.TButton", command=run_graphics).pack(side="left", padx=8)
         ttk.Label(outer, text="Текст и ссылки; без JavaScript, изображений и форм. Сеть и TLS не изменяются.",
                   wraplength=800).pack(anchor="w", pady=(2, 8))
         bar = ttk.Frame(outer)
